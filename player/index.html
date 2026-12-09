@@ -7,49 +7,84 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
+  <!-- Inline vector icon sprite (zero external requests) -->
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="ic-play" viewBox="0 0 20 20"><path d="M6.5 4.2 15.5 10l-9 5.8Z" fill="currentColor"/></symbol>
+    <symbol id="ic-packs" viewBox="0 0 20 20"><rect x="3.5" y="6.5" width="13" height="10" rx="2.2" class="stroke-icon"/><path d="M6 3.5h8" class="stroke-icon"/></symbol>
+    <symbol id="ic-share" viewBox="0 0 20 20"><path d="M17 3 9.5 10.5M17 3l-4.5 14-3-6.5L3 7.5 17 3Z" class="stroke-icon"/></symbol>
+    <symbol id="ic-face-easy" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5" class="stroke-icon"/><circle cx="7.5" cy="8.5" r="0.9" fill="currentColor"/><circle cx="12.5" cy="8.5" r="0.9" fill="currentColor"/><path d="M7.5 12.6c1 .8 4 .8 5 0" class="stroke-icon"/></symbol>
+    <symbol id="ic-face-poker" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5" class="stroke-icon"/><path d="M6.8 8.3h2.2M11 8.3h2.2M7.2 13h5.6" class="stroke-icon"/></symbol>
+  </svg>
+
   <main id="app" class="shell" data-screen="loading" data-phase="idle">
     <!-- [UX-02 #21] Home screen (camera stays OFF until user explicitly starts preparation) -->
     <section id="screen-home" class="screen" hidden aria-label="Главная">
-      <header class="hero">
-        <p class="eyebrow">60 секунд · Локальная камера</p>
-        <h1>Держи лицо</h1>
-        <p class="lead">Смотри выпуск и не улыбайся целую минуту. Видео с камеры остаётся только в памяти телефона.</p>
-      </header>
-
-      <div class="card controls-card">
-        <div class="control-group" role="group" aria-label="Строгость судьи">
-          <span class="control-label">Режим судьи</span>
-          <div class="segmented">
-            <button type="button" id="mode-easy" class="seg-btn" data-mode="easy" aria-pressed="true">
-              <strong>Смешок</strong>
-              <small>Не улыбайся широко</small>
-            </button>
-            <button type="button" id="mode-poker" class="seg-btn" data-mode="poker" aria-pressed="false">
-              <strong>Покерфейс</strong>
-              <small>Серьёзное лицо, без ухмылок</small>
-            </button>
-          </div>
-        </div>
-
-        <div class="control-row">
-          <button type="button" id="home-sound" class="btn-ghost" aria-pressed="true">Звук: вкл</button>
-          <button type="button" id="btn-packs" class="btn-ghost">Наборы</button>
-        </div>
-
-        <p id="home-pack-hint" class="muted-note"></p>
-        <button type="button" id="btn-play" class="btn-primary">Играть минуту</button>
+      <div class="home-top">
+        <span class="cam-off-badge"><span class="cam-off-dot" aria-hidden="true"></span>Камера выключена</span>
+        <button type="button" id="home-sound" class="icon-pill" aria-pressed="true">Звук: вкл</button>
       </div>
 
-      <footer class="home-footer">
-        <button type="button" id="btn-privacy" class="btn-link">О камере, данных и лицензиях</button>
-        <p id="pilot-home-summary" class="pilot-summary" aria-live="polite"></p>
-      </footer>
+      <header class="hero">
+        <div class="mascot-ring" aria-hidden="true">
+          <span class="mascot-sticker">60 с</span>
+          <svg width="60" height="60" viewBox="0 0 68 68" fill="none">
+            <path d="M8 22V14a6 6 0 0 1 6-6h8m24 0h8a6 6 0 0 1 6 6v8m0 24v8a6 6 0 0 1-6 6h-8m-24 0h-8a6 6 0 0 1-6-6v-8" stroke="#2AABEE" stroke-width="2.8" stroke-linecap="round"/>
+            <rect x="21" y="25" width="8.5" height="4.2" rx="2.1" fill="#F2F6FA"/>
+            <rect x="38.5" y="25" width="8.5" height="4.2" rx="2.1" fill="#F2F6FA"/>
+            <path d="M24 43.5H44" stroke="#68C9FA" stroke-width="3.2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <h1>Держи лицо</h1>
+        <p class="lead">Смотри выпуск 60 секунд и не улыбайся. Видео остаётся только в памяти телефона.</p>
+      </header>
+
+      <div class="control-group" role="group" aria-label="Сложность">
+        <span class="control-label">Сложность</span>
+        <div class="segmented">
+          <button type="button" id="mode-easy" class="seg-btn" data-mode="easy" aria-pressed="true">
+            <span class="mode-icon" aria-hidden="true"><svg class="icon"><use href="#ic-face-easy"/></svg></span>
+            <strong>Смешок</strong>
+            <small>Вылет за широкую улыбку. Полуулыбка ок.</small>
+          </button>
+          <button type="button" id="mode-poker" class="seg-btn" data-mode="poker" aria-pressed="false">
+            <span class="mode-icon" aria-hidden="true"><svg class="icon"><use href="#ic-face-poker"/></svg></span>
+            <strong>Покерфейс</strong>
+            <small>Вылет даже за ухмылку. Ноль эмоций.</small>
+          </button>
+        </div>
+      </div>
+
+      <button type="button" id="btn-packs" class="pack-strip">
+        <span class="pack-strip-left">
+          <span class="pack-thumb" aria-hidden="true"><svg class="icon"><use href="#ic-packs"/></svg></span>
+          <span class="pack-meta">
+            <strong>Наборы выпусков</strong>
+            <span id="home-pack-hint" class="muted-note"></span>
+          </span>
+        </span>
+        <span class="pack-chevron" aria-hidden="true">›</span>
+      </button>
+
+      <div class="home-cta-dock">
+        <button type="button" id="btn-play" class="btn-primary">
+          <svg class="icon" aria-hidden="true"><use href="#ic-play"/></svg>
+          <span>Играть минуту</span>
+        </button>
+
+        <footer class="home-footer">
+          <div class="privacy-line">
+            <span>Только ОЗУ · без записи и микрофона ·</span>
+            <button type="button" id="btn-privacy" class="btn-link">Подробнее</button>
+          </div>
+          <p id="pilot-home-summary" class="pilot-summary" aria-live="polite"></p>
+        </footer>
+      </div>
     </section>
 
     <!-- [UX-02 #21] Pack & episode catalog (works with camera OFF) -->
     <section id="screen-catalog" class="screen" hidden aria-label="Наборы выпусков">
       <div class="top-bar">
-        <button type="button" class="btn-ghost" data-nav="home">← Назад</button>
+        <button type="button" class="btn-ghost btn-sm" data-nav="home">← Назад</button>
         <h2>Наборы</h2>
       </div>
       <div id="catalog-duel-banner" class="banner banner-warn" hidden role="status">
@@ -60,8 +95,8 @@
 
     <!-- [UX-02 #21] Challenge invitation screen (exact episode version & mode from startapp) -->
     <section id="screen-invitation" class="screen" hidden aria-label="Вызов от друга">
-      <div class="card stack">
-        <p class="eyebrow">Вызов от друга</p>
+      <div class="card invite-card stack">
+        <p class="eyebrow-chip">Вызов от друга</p>
         <h2 id="invite-title">Прими вызов</h2>
         <p id="invite-meta" class="lead"></p>
         <p class="muted-note">Для честного зачёта понадобится фронтальная камера. Видео и оценки мимики обрабатываются только на твоём устройстве и никуда не отправляются.</p>
@@ -72,8 +107,8 @@
 
     <!-- [UX-02 #21] Unavailable / removed episode version -->
     <section id="screen-unavailable" class="screen" hidden aria-label="Выпуск недоступен">
-      <div class="card stack">
-        <p class="eyebrow">Ссылка устарела</p>
+      <div class="card invite-card stack">
+        <p class="eyebrow-chip">Ссылка устарела</p>
         <h2>Эта версия выпуска снята с публикации</h2>
         <p class="lead">Сравнение времени по другому выпуску или другой версии не проводится, чтобы дуэль оставалась честной.</p>
         <button type="button" class="btn-primary" data-nav="catalog">Открыть наборы</button>
@@ -84,13 +119,13 @@
     <!-- [UX-02 #21] Privacy, RAM-only lifecycle and MediaPipe Apache 2.0 / telemetry disclosure -->
     <section id="screen-privacy" class="screen" hidden aria-label="О камере и данных">
       <div class="top-bar">
-        <button type="button" class="btn-ghost" data-nav="home">← Назад</button>
+        <button type="button" class="btn-ghost btn-sm" data-nav="home">← Назад</button>
         <h2>Камера, данные и лицензии</h2>
       </div>
       <div class="card stack prose">
         <p><strong>Только камера, без микрофона.</strong> Приложение запрашивает доступ только к видеопотоку фронтальной камеры (<code>audio: false</code>). Микрофон и галерея не используются.</p>
         <p><strong>Обработка только в оперативной памяти.</strong> Кадры видео, точки лица, оценки мимики и единственный стоп-кадр на экране результата живут только в ОЗУ вкладки, не сохраняются на диск и не передаются по сети. При уходе с результата или сворачивании приложения буфер стоп-кадра немедленно очищается.</p>
-        <p><strong>Ссылка вызова.</strong> В параметр <code>startapp</code> попадают только идентификатор и версия выпуска, режим и числовое время — без фото и данных пользователя.</p>
+        <p><strong>Ссылка вызова.</strong> В параметр <code>startapp</code> попадают только идентификатор и версия выпуска, сложность и числовое время — без фото и данных пользователя.</p>
         <p><strong>Лицензии и SDK.</strong> Используется локально размещённый <code>@mediapipe/tasks-vision@1.3.0</code> (<a href="../vendor/mediapipe-1.3.0/LICENSE" target="_blank" rel="noopener">LICENSE Apache 2.0</a> · <a href="../vendor/mediapipe-1.3.0/NOTICE" target="_blank" rel="noopener">NOTICE</a>). В соответствии со стандартной политикой SDK Google MediaPipe возможна стандартная техническая телеметрия SDK: <a href="https://developers.google.com/edge/mediapipe/solutions/privacy" target="_blank" rel="noopener">Уведомление Google</a>.</p>
       </div>
     </section>
@@ -105,6 +140,10 @@
         </div>
         <button type="button" id="play-sound" class="btn-ghost btn-sm" aria-pressed="true">Звук</button>
       </header>
+
+      <div class="minute-rail" aria-hidden="true">
+        <div id="hud-progress" class="minute-fill"></div>
+      </div>
 
       <div id="banner-degraded" class="banner banner-warn" hidden role="status">
         Камера работает медленнее нормы, точность ниже
@@ -132,7 +171,7 @@
         <p id="stage-subtitle" class="subtitle-bar" aria-live="polite" hidden></p>
       </div>
 
-      <!-- Mirror container: large during prepare/paused/camera scene, compact corner during content -->
+      <!-- Mirror container: large during prepare/paused/camera scene, compact dock during content -->
       <div id="mirror-wrap" class="mirror-wrap mirror-large" data-framing="idle">
         <div class="mirror-viewport">
           <video id="mirror" class="mirror-video" muted playsinline aria-label="Зеркало фронтальной камеры"></video>
@@ -142,20 +181,23 @@
           <div id="countdown-overlay" class="countdown-overlay" hidden aria-live="assertive">3</div>
         </div>
 
-        <!-- Framing indicator (strictly framing only, distinct from composure meter [Spec §3]) -->
-        <div id="framing-status" class="status-pill framing-pill" role="status" aria-live="polite">
-          <span id="framing-icon" class="pill-icon" aria-hidden="true">◎</span>
-          <span id="framing-text">Подготовка</span>
-        </div>
-
-        <!-- Separate composure / smile tension indicator (shape + icon + label, not color-only) -->
-        <div id="composure-box" class="composure-box" data-level="calm" hidden>
-          <div class="composure-head">
-            <span id="composure-icon" aria-hidden="true">▬</span>
-            <span id="composure-label">Спокойно</span>
+        <div class="mirror-indicators">
+          <!-- Framing indicator (strictly framing only, distinct from composure meter [Spec §3]) -->
+          <div id="framing-status" class="status-pill framing-pill" role="status" aria-live="polite">
+            <span id="framing-icon" class="pill-icon" aria-hidden="true">◎</span>
+            <span id="framing-text">Подготовка</span>
           </div>
-          <div class="composure-track" role="progressbar" aria-label="Самообладание" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <div id="composure-fill" class="composure-fill"></div>
+
+          <!-- Separate composure / smile tension indicator (shape + icon + label, not color-only) -->
+          <div id="composure-box" class="composure-box" data-level="calm" hidden>
+            <div class="composure-head">
+              <span class="signal-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span id="composure-icon" aria-hidden="true">▬</span>
+              <span id="composure-label">Спокойно</span>
+            </div>
+            <div class="composure-track" role="progressbar" aria-label="Самообладание" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="composure-fill" class="composure-fill"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -180,27 +222,36 @@
 
     <!-- [UX-03 #22] Result & Aborted screen -->
     <section id="screen-result" class="screen" hidden aria-label="Итог попытки">
-      <div class="card stack result-card">
-        <p id="result-eyebrow" class="eyebrow"></p>
-        <h2 id="result-headline"></h2>
-        <p id="result-score" class="big-score"></p>
-        <p id="result-reason" class="lead"></p>
+      <div class="result-shell stack">
+        <div class="result-hero">
+          <p id="result-eyebrow" class="result-chip" data-outcome="smile"></p>
+          <p id="result-score" class="big-score"></p>
+          <h2 id="result-headline" class="result-headline"></h2>
+          <p id="result-reason" class="lead"></p>
+        </div>
 
         <div id="result-duel-box" class="duel-box" hidden></div>
 
         <div id="snapshot-slot" class="snapshot-slot" hidden>
-          <p class="muted-note">Стоп-кадр хранится только в памяти до закрытия экрана</p>
           <div id="snapshot-host" class="snapshot-host"></div>
+          <p class="snapshot-foot"><span>Только в ОЗУ</span><span>Исчезнет при выходе</span></p>
         </div>
 
         <div id="result-actions" class="action-stack">
-          <button type="button" id="btn-challenge" class="btn-primary">Бросить вызов другу</button>
-          <p id="share-feedback" class="muted-note" hidden role="status"></p>
-          <button type="button" id="btn-pass-phone" class="btn-secondary">Передать телефон</button>
-          <button type="button" id="btn-next-episode" class="btn-secondary">Новый выпуск</button>
+          <button type="button" id="btn-challenge" class="btn-primary">
+            <svg class="icon" aria-hidden="true"><use href="#ic-share"/></svg>
+            <span>Бросить вызов другу</span>
+          </button>
+          <p id="share-feedback" class="muted-note share-feedback" hidden role="status"></p>
           <button type="button" id="btn-retry-round" class="btn-primary" hidden>Начать заново</button>
-          <button type="button" id="btn-result-packs" class="btn-ghost">В набор</button>
-          <button type="button" id="btn-flag-judge" class="btn-link">Судья ошибся</button>
+          <div class="btn-pair">
+            <button type="button" id="btn-pass-phone" class="btn-ghost">Передать телефон</button>
+            <button type="button" id="btn-next-episode" class="btn-secondary">Новый выпуск</button>
+          </div>
+          <div class="result-footer-links">
+            <button type="button" id="btn-result-packs" class="btn-quiet">В набор</button>
+            <button type="button" id="btn-flag-judge" class="btn-quiet">Судья ошибся</button>
+          </div>
         </div>
 
         <p id="pilot-result-summary" class="pilot-summary"></p>

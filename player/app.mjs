@@ -39,8 +39,8 @@ export function modeLabel(mode) {
 
 export function modeRule(mode) {
   return mode === "poker"
-    ? "Режим «Покерфейс»: сохраняй серьёзное лицо, без ухмылок."
-    : "Режим «Смешок»: не улыбайся широко.";
+    ? "Сложность «Покерфейс»: вылет даже за ухмылку, ноль эмоций."
+    : "Сложность «Смешок»: вылет за широкую улыбку, полуулыбка ок.";
 }
 
 /**
@@ -853,6 +853,11 @@ export async function mount({
     const st = ui.round;
     appEl.dataset.phase = st.phase;
     el("hud-timer").textContent = formatRemaining(st.activeMs);
+    const hudProgress = el("hud-progress");
+    if (hudProgress) {
+      const pct = Math.max(0, Math.min(100, (st.activeMs / 60000) * 100));
+      hudProgress.style.width = `${pct.toFixed(2)}%`;
+    }
 
     const mirrorWrap = el("mirror-wrap");
     const stageEl = el("episode-stage");
@@ -1022,7 +1027,9 @@ export async function mount({
     el("share-feedback").hidden = true;
     el("share-feedback").textContent = "";
 
-    el("result-eyebrow").textContent = isAborted
+    const eyebrow = el("result-eyebrow");
+    eyebrow.dataset.outcome = isAborted ? "aborted" : isDemo ? "demo" : isWin ? "win" : "smile";
+    eyebrow.textContent = isAborted
       ? "Попытка прервана"
       : isDemo
         ? "Просмотр без зачёта"
@@ -1107,6 +1114,8 @@ export async function mount({
 
     el("hud-episode-title").textContent = ref.title ?? ref.id;
     el("hud-timer").textContent = "60,0 с";
+    const hudProgress = el("hud-progress");
+    if (hudProgress) hudProgress.style.width = "0%";
     el("prepare-panel").hidden = false;
     el("prepare-rule").textContent = modeRule(mode);
     el("prepare-message").textContent = "Загружаем материалы выпуска…";
