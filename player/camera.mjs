@@ -97,8 +97,22 @@ export function createDefaultCameraSource() {
   };
 }
 
+export function preloadMediaPipeAssets(baseUrl = MEDIAPIPE_BASE_URL) {
+  if (typeof fetch !== "function") return;
+  const urls = [
+    new URL("vision_bundle.mjs", baseUrl).href,
+    new URL("wasm/vision_wasm_internal.js", baseUrl).href,
+    new URL("wasm/vision_wasm_internal.wasm", baseUrl).href,
+    new URL("face_landmarker.task", baseUrl).href,
+  ];
+  for (const url of urls) {
+    fetch(url).catch(() => {});
+  }
+}
+
 export function createDefaultModelFactory(baseUrl = MEDIAPIPE_BASE_URL) {
   let resolverPromise = null;
+  let modelBufferPromise = null;
   const bundleUrl = new URL("vision_bundle.mjs", baseUrl).href;
   const wasmUrl = new URL("wasm", baseUrl).href;
   const modelUrl = new URL("face_landmarker.task", baseUrl).href;
@@ -110,9 +124,20 @@ export function createDefaultModelFactory(baseUrl = MEDIAPIPE_BASE_URL) {
         return { FaceLandmarker: mod.FaceLandmarker, fileset };
       });
     }
-    const { FaceLandmarker, fileset } = await resolverPromise;
+    if (!modelBufferPromise && typeof fetch === "function") {
+      modelBufferPromise = fetch(modelUrl)
+        .then(res => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+    }
+    const [{ FaceLandmarker, fileset }, modelBuf] = await Promise.all([
+      resolverPromise,
+      modelBufferPromise ?? Promise.resolve(null),
+    ]);
+    const baseOptions = modelBuf
+      ? { modelAssetBuffer: new Uint8Array(modelBuf.slice(0)), delegate }
+      : { modelAssetPath: modelUrl, delegate };
     return FaceLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: modelUrl, delegate },
+      baseOptions,
       runningMode: "VIDEO",
       numFaces: 1,
       outputFaceBlendshapes: true,
@@ -203,6 +228,7 @@ export async function openCamera({
   makeModel = createDefaultModelFactory(),
   onFrame = () => {},
   onError = () => {},
+  onStatus = () => {},
   signal,
   measureLuma = createLumaSampler(),
   nowFn = () => performance.now(),
@@ -256,6 +282,7 @@ export async function openCamera({
   signal?.addEventListener?.("abort", close, { once: true });
 
   try {
+    onStatus("camera_starting");
     const rawSource = await source({ video, signal: combinedSignal });
     sourceHandle = normalizeSourceResult(rawSource, video);
     if (closed) {
@@ -270,6 +297,7 @@ export async function openCamera({
     await waitForFirstVideoFrame(video, combinedSignal);
     if (closed) throw makeAbortError();
 
+    onStatus("model_loading");
     const packetTime = createPacketClock();
     const selected = await selectDelegate(makeModel, video, packetTime, combinedSignal, nowFn);
     if (closed) {
@@ -280,6 +308,7 @@ export async function openCamera({
     model = selected.model;
     delegate = selected.delegate;
     switchedToCpu = delegate === "CPU";
+    onStatus("ready", { delegate });
 
     // [VIS-03 #12] Rolling window over last 60 processed frames, excluding cold first frame of selectDelegate.
     const samples = [];

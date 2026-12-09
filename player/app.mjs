@@ -12,7 +12,7 @@ import { compileEpisode, sceneAt, captionAt } from "./timeline.mjs";
 import { episodeBaseDir, episodePath, keyOf, nextFresh, parseCatalog, resolveEpisode } from "./catalog.mjs";
 import { frameQuality, fpsPolicy } from "./framing.mjs";
 import { createCalibration, createSmileJudge } from "./judge.mjs";
-import { openCamera } from "./camera.mjs";
+import { openCamera, preloadMediaPipeAssets } from "./camera.mjs";
 import { createRound } from "./round.mjs";
 import { applySound, prepareMedia } from "./media.mjs";
 import { createPassPhoneDuel, openProgress } from "./storage.mjs";
@@ -1174,6 +1174,8 @@ export async function mount({
       el("prepare-message").textContent = "Включи камеру и держи спокойное лицо 1 секунду.";
       el("btn-enable-camera").hidden = false;
       el("btn-demo").hidden = false;
+      // Warm MediaPipe WASM/model into browser HTTP cache while user reads prepare screen (camera stays OFF).
+      if (!makeModel) preloadMediaPipeAssets();
     } catch (err) {
       if (myToken !== prepareToken || signal.aborted) return;
       el("prepare-message").textContent = "Не удалось загрузить материалы выпуска. Попытка не засчитана как поражение.";
@@ -1197,7 +1199,10 @@ export async function mount({
 
     el("btn-enable-camera").hidden = true;
     el("btn-retry-camera").hidden = true;
-    el("prepare-message").textContent = "Запрашиваем камеру и запускаем модель распознавания…";
+    el("mirror-wrap").dataset.framing = "idle";
+    el("framing-icon").textContent = "…";
+    el("framing-text").textContent = "Запрашиваем камеру…";
+    el("prepare-message").textContent = "Запрашиваем доступ к фронтальной камере…";
 
     try {
       const cam = await openCamera({
@@ -1205,12 +1210,23 @@ export async function mount({
         source,
         makeModel,
         signal,
+        onStatus: stage => {
+          if (myToken !== prepareToken || signal.aborted) return;
+          if (stage === "model_loading") {
+            el("framing-icon").textContent = "…";
+            el("framing-text").textContent = "Камера включена · Загружаем модель…";
+            el("prepare-message").textContent =
+              "Камера включена. Загружаем модель распознавания (первый запуск может занять 15–30 секунд)…";
+          }
+        },
         onFrame: frame => {
           if (myToken !== prepareToken) return;
           controller.handleFrame(frame);
         },
         onError: () => {
           if (myToken !== prepareToken) return;
+          el("framing-icon").textContent = "◎";
+          el("framing-text").textContent = "Камера выключена";
           el("prepare-message").textContent = "Камера или модель остановились. Попробуй снова или смотри пример без зачёта.";
           el("btn-retry-camera").hidden = false;
           el("btn-demo").hidden = false;
@@ -1226,10 +1242,13 @@ export async function mount({
     } catch (err) {
       // Aborted launches (teardown or backgrounding) already own their UI state.
       if (myToken !== prepareToken || signal.aborted) return;
+      el("mirror-wrap").dataset.framing = "idle";
+      el("framing-icon").textContent = "◎";
+      el("framing-text").textContent = "Камера выключена";
       el("prepare-message").textContent =
         err?.name === "NotAllowedError"
           ? "Доступ к камере отклонён. Ты можешь посмотреть выпуск без зачёта или попробовать снова."
-          : "Не удалось включить камеру. Проверь разрешение и попробуй снова.";
+          : "Не удалось включить камеру или загрузить модель. Проверь сеть и разрешение и попробуй снова.";
       el("btn-retry-camera").hidden = false;
       el("btn-demo").hidden = false;
     }
