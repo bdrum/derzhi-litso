@@ -1,0 +1,1475 @@
+/**
+ * [UX-02 #21, UX-03 #22] Full player application: entry routing, catalog, invitations,
+ * camera preparation, calibration, scored round loop, review ("Вне зачёта"), result,
+ * RAM snapshot lifecycle, same-phone duels and Telegram Mini App bridge.
+ *
+ * Exports pure/injectable controllers (`openEntry`, `notifyTelegramReady`,
+ * `createSessionController`, `mount`) so both Node unit tests and real browsers exercise
+ * the exact same logic.
+ */
+
+import { compileEpisode, sceneAt, captionAt } from "./timeline.mjs";
+import { episodeBaseDir, episodePath, keyOf, nextFresh, parseCatalog, resolveEpisode } from "./catalog.mjs";
+import { frameQuality, fpsPolicy } from "./framing.mjs";
+import { createCalibration, createSmileJudge } from "./judge.mjs";
+import { openCamera } from "./camera.mjs";
+import { createRound } from "./round.mjs";
+import { applySound, prepareMedia } from "./media.mjs";
+import { createPassPhoneDuel, openProgress } from "./storage.mjs";
+import { challengeURL, decodeChallenge, encodeChallenge, readStartParam } from "./challenge.mjs";
+import { drawMask, maskPose, smoothMaskPose } from "./masks.mjs";
+import { RamSnapshot } from "./snapshot.mjs";
+
+const TELEGRAM_WEB_ORIGIN = "https://web.telegram.org";
+const ARROW_GLYPHS = { left: "←", right: "→", up: "↑", down: "↓" };
+
+export function formatTenths(tenths) {
+  if (!Number.isFinite(tenths)) return "—";
+  return `${(tenths / 10).toFixed(1).replace(".", ",")} с`;
+}
+
+export function formatRemaining(activeMs) {
+  const left = Math.max(0, 60000 - activeMs);
+  return `${(left / 1000).toFixed(1).replace(".", ",")} с`;
+}
+
+export function modeLabel(mode) {
+  return mode === "poker" ? "Покерфейс" : "Смешок";
+}
+
+export function modeRule(mode) {
+  return mode === "poker"
+    ? "Режим «Покерфейс»: сохраняй серьёзное лицо, без ухмылок."
+    : "Режим «Смешок»: не улыбайся широко.";
+}
+
+/**
+ * [UX-02 #21] Notify Telegram WebApp host safely without requiring external telegram-web-app.js.
+ */
+export function notifyTelegramReady(win = globalThis.window) {
+  if (!win) return;
+  const webApp = win.Telegram?.WebApp;
+  if (webApp) {
+    webApp.ready?.();
+    webApp.expand?.();
+    return;
+  }
+  if (win.TelegramWebviewProxy?.postEvent) {
+    try {
+      win.TelegramWebviewProxy.postEvent("web_app_ready", "");
+      win.TelegramWebviewProxy.postEvent("web_app_expand", "");
+      return;
+    } catch {
+      // Ignore host bridge errors.
+    }
+  }
+  if (win.external?.notify) {
+    try {
+      win.external.notify(JSON.stringify({ eventType: "web_app_ready" }));
+      win.external.notify(JSON.stringify({ eventType: "web_app_expand" }));
+      return;
+    } catch {
+      // Ignore host bridge errors.
+    }
+  }
+  // Safe parent postMessage ONLY when embedded inside official https://web.telegram.org.
+  if (win.parent && win.parent !== win && typeof win.parent.postMessage === "function") {
+    try {
+      const refOrigin = win.document?.referrer ? new URL(win.document.referrer).origin : "";
+      if (refOrigin === TELEGRAM_WEB_ORIGIN) {
+        win.parent.postMessage(JSON.stringify({ eventType: "web_app_ready" }), TELEGRAM_WEB_ORIGIN);
+        win.parent.postMessage(JSON.stringify({ eventType: "web_app_expand" }), TELEGRAM_WEB_ORIGIN);
+      }
+    } catch {
+      // Ignore cross-origin errors in ordinary browser tabs.
+    }
+  }
+}
+
+/**
+ * [SOC-01 #17, PR #36 review] Single owner of match context (solo / challenge / pass-phone duel).
+ *
+ * Preserves duel state when an exhausted pack routes through the catalog to pick a replay
+ * or switch packs, keeps player 1's score intact if player 2 aborts and retries, and settles
+ * each terminal attempt idempotently once (leaving renderResultScreen completely pure).
+ */
+export function createMatchContext() {
+  let state = { kind: "solo" };
+  const settledByAttempt = new Map();
+
+  function startSolo() {
+    state = { kind: "solo" };
+    return state;
+  }
+
+  function startChallenge(invitation) {
+    state = { kind: "challenge", invitation };
+    return state;
+  }
+
+  function startDuel(mode, firstPlayer, pack, shown) {
+    const duel = createPassPhoneDuel(mode, firstPlayer);
+    const next = duel.pickNextEpisode(pack, shown);
+    if (next.kind === "fresh") {
+      state = { kind: "duel", duel, awaitingReplayPick: false };
+      return { action: "prepare", ref: next.ref, mode };
+    }
+    state = { kind: "duel", duel, awaitingReplayPick: true };
+    return { action: "pick_replay", mode, packId: pack.id };
+  }
+
+  function selectEpisodeFromCatalog(ref, defaultMode) {
+    if (state.kind === "duel" && state.awaitingReplayPick) {
+      const mode = state.duel.mode;
+      state = { kind: "duel", duel: state.duel, awaitingReplayPick: false };
+      return { ref, mode, duelPreserved: true };
+    }
+    state = { kind: "solo" };
+    return { ref, mode: defaultMode, duelPreserved: false };
+  }
+
+  function settleAttempt({ attemptId, ref, scoreTenths, isAborted, isDemo }) {
+    if (settledByAttempt.has(attemptId)) {
+      return settledByAttempt.get(attemptId);
+    }
+    let outcome = null;
+    if (!isAborted && !isDemo) {
+      if (state.kind === "challenge") {
+        outcome = {
+          kind: "challenge",
+          friendScore: state.invitation.score,
+          myScore: scoreTenths,
+        };
+      } else if (state.kind === "duel") {
+        const comparison = state.duel.recordSecond({ ref, scoreTenths });
+        outcome = { kind: "duel", comparison };
+        state = { kind: "solo" };
+      }
+    }
+    settledByAttempt.set(attemptId, outcome);
+    return outcome;
+  }
+
+  return {
+    get state() {
+      return state;
+    },
+    startSolo,
+    startChallenge,
+    startDuel,
+    selectEpisodeFromCatalog,
+    settleAttempt,
+  };
+}
+
+/**
+ * [UX-02 #21] Resolve initial landing screen without ever opening the camera.
+ */
+export function openEntry({ webApp, search = "", catalog, progress }) {
+  webApp?.ready?.();
+  webApp?.expand?.();
+  const token = readStartParam(webApp, search);
+  if (!token) return { screen: "home" };
+  try {
+    const c = decodeChallenge(token);
+    const target = resolveEpisode(catalog, c.e, c.ver);
+    return target.status === "available"
+      ? { screen: "invitation", target, mode: c.m, score: c.s, progress }
+      : { screen: "unavailable" };
+  } catch {
+    return { screen: "unavailable" };
+  }
+}
+
+function hintText(hint) {
+  switch (hint) {
+    case "too_dark":
+      return "Слишком темно — добавь света";
+    case "closer":
+      return "Поднеси телефон ближе";
+    case "not_neutral":
+      return "Расслабь лицо перед стартом";
+    case "near_edge":
+      return "Лицо у края";
+    case "return_face":
+    default:
+      return "Помести лицо в рамку";
+  }
+}
+
+/**
+ * [SOC-02 #18, PR #36 review] Deliver a challenge link via Telegram, Web Share or Clipboard.
+ * Resolves to `telegram`, `shared`, `cancelled` (user closed the share sheet), `copied`
+ * (writeText() actually succeeded) or `manual` (no working Clipboard API — show the link).
+ */
+export async function deliverChallengeLink({ link, shareText, webApp = null, nav = {} }) {
+  if (typeof webApp?.openTelegramLink === "function") {
+    const tgShare = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(shareText)}`;
+    webApp.openTelegramLink(tgShare);
+    return { status: "telegram" };
+  }
+  if (typeof nav.share === "function") {
+    try {
+      await nav.share({ title: "Держи лицо — вызов", text: shareText, url: link });
+      return { status: "shared" };
+    } catch (err) {
+      if (err?.name === "AbortError") return { status: "cancelled" };
+      // Any other Web Share failure falls back to the clipboard.
+    }
+  }
+  if (typeof nav.clipboard?.writeText === "function") {
+    try {
+      await nav.clipboard.writeText(link);
+      return { status: "copied" };
+    } catch {
+      // Permission denied / insecure context: fall through to manual copy.
+    }
+  }
+  return { status: "manual" };
+}
+
+/**
+ * [UX-03 #22] Headless single-session round coordinator (testable in Node & driven by mount() in browser).
+ *
+ * Owns round state machine, calibration, smile judge, framing updates, single-shot progress
+ * recording, RAM snapshot capture/clear, onPhase transitions and idempotent cleanup.
+ */
+export function createSessionController({
+  cfg,
+  episode,
+  ref,
+  mode,
+  progress,
+  attemptId = globalThis.crypto?.randomUUID?.() ?? `att-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  snapshot = new RamSnapshot(),
+  media = null,
+  camera = null,
+  video = null,
+  maskCanvas = null,
+  onPhase = () => {},
+  onUiUpdate = () => {},
+}) {
+  const round = createRound(cfg);
+  const calibration = createCalibration(cfg);
+  let judge = null;
+
+  let activeCamera = camera;
+  let activeMedia = media;
+  let mediaReady = Boolean(media);
+  let lastPhase = round.state.phase;
+  let lastQuality = { state: "missing", arrow: null, hint: "return_face" };
+  let lastTension = 0;
+  let lastFps = null;
+  let lastP95Ms = null;
+  let lastDelegate = null;
+  let fpsTier = null;
+  let activeGapMs = cfg.normalGapMs;
+  let firstFrameWallMs = null;
+  let startedRecorded = false;
+  let finishedRecorded = false;
+  let disposed = false;
+
+  const notifyPhaseIfChanged = () => {
+    const st = round.state;
+    if (st.phase !== lastPhase) {
+      const prev = lastPhase;
+      lastPhase = st.phase;
+      handlePhaseTransition(prev, st);
+      onPhase(st.phase, st.activeMs);
+    }
+  };
+
+  const handlePhaseTransition = (_prev, st) => {
+    if (st.phase === "scored" || st.phase === "demo") {
+      activeMedia?.play?.();
+    } else if (st.phase === "paused") {
+      activeMedia?.pause?.();
+      judge?.reset();
+    } else if (st.phase === "review") {
+      // [UX-03 #22, Spec v0.5 §4] Lock single RAM reaction snapshot on smile bust; continue playback "Вне зачёта".
+      if (video && maskCanvas) {
+        snapshot.capture(video, maskCanvas);
+      }
+      activeMedia?.play?.();
+    } else if (st.phase === "result") {
+      if (st.reason === "win" && video && maskCanvas) {
+        snapshot.capture(video, maskCanvas);
+      }
+      activeMedia?.pause?.();
+      activeCamera?.close?.();
+      activeCamera = null;
+      if (!finishedRecorded && st.reason !== "demo_complete") {
+        finishedRecorded = true;
+        progress?.finish?.(attemptId, {
+          scoreTenths: st.scoreTenths,
+          reason: st.reason,
+          mode,
+          delegate: lastDelegate,
+          fps: lastFps,
+        });
+      }
+    } else if (st.phase === "aborted") {
+      activeMedia?.pause?.();
+      activeCamera?.close?.();
+      activeCamera = null;
+      // [UX-01 #20, UX-03 #22] Never keep a snapshot on aborted attempts.
+      snapshot.clear();
+      if (!finishedRecorded && startedRecorded) {
+        finishedRecorded = true;
+        progress?.finish?.(attemptId, {
+          scoreTenths: null,
+          reason: st.reason,
+          mode,
+          delegate: lastDelegate,
+          fps: lastFps,
+        });
+      }
+    }
+  };
+
+  function maybeStartCountdown(nowMs) {
+    if (round.state.phase !== "prepare") return;
+    if (!mediaReady || !judge) return;
+    if (fpsTier === "blocked") return;
+    if (fpsTier === null) return;
+    round.dispatch({ type: "ready", gapMs: activeGapMs }, nowMs);
+    notifyPhaseIfChanged();
+  }
+
+  function setMedia(m) {
+    activeMedia = m;
+    mediaReady = Boolean(m);
+  }
+
+  function setCamera(c) {
+    activeCamera = c;
+  }
+
+  function handleFrame(frame) {
+    if (disposed) return;
+    const nowMs = frame.nowMs;
+    if (firstFrameWallMs === null) firstFrameWallMs = nowMs;
+    lastDelegate = frame.delegate ?? lastDelegate;
+
+    if (Number.isFinite(frame.fps)) {
+      lastFps = frame.fps;
+      const pol = fpsPolicy(frame.fps, cfg);
+      fpsTier = pol.tier;
+      activeGapMs = pol.gapMs;
+    }
+    if (Number.isFinite(frame.p95Ms)) {
+      lastP95Ms = Math.round(frame.p95Ms);
+    }
+
+    const quality = frameQuality(frame.points, frame.luma, cfg);
+    lastQuality = quality;
+    const st = round.state;
+
+    if (st.phase === "prepare") {
+      if (fpsTier === "blocked") {
+        onUiUpdate(snapshotState(frame));
+        return;
+      }
+      const cal = calibration.observe(
+        { nowMs, left: frame.left, right: frame.right, quality: quality.state },
+        activeGapMs,
+      );
+      if (cal.ready && !judge) {
+        judge = createSmileJudge(mode, cal.baseline, cfg);
+      }
+      maybeStartCountdown(nowMs);
+      onUiUpdate(snapshotState(frame, cal));
+      return;
+    }
+
+    if (st.phase === "scored" || st.phase === "paused") {
+      let confirmed = false;
+      if (st.phase === "scored" && !st.mediaWaiting && judge) {
+        const res = judge.observe(
+          { nowMs, left: frame.left, right: frame.right, quality: quality.state },
+          activeGapMs,
+        );
+        lastTension = res.tension;
+        confirmed = res.confirmed;
+      } else {
+        lastTension = 0;
+      }
+
+      round.dispatch(
+        { type: "frame", quality: quality.state, confirmed, gapMs: activeGapMs },
+        nowMs,
+      );
+      notifyPhaseIfChanged();
+      recordStartIfNeeded();
+      onUiUpdate(snapshotState(frame));
+      return;
+    }
+
+    onUiUpdate(snapshotState(frame));
+  }
+
+  function recordStartIfNeeded() {
+    const st = round.state;
+    if (!startedRecorded && st.started && st.activeMs > 0) {
+      startedRecorded = true;
+      progress?.markStarted?.(attemptId, ref, st.activeMs);
+    }
+  }
+
+  /**
+   * [UX-03 #22] Single source of truth for playback time: dispatch tick FIRST,
+   * then read strictly from round.state.activeMs (never bypassing round via RoundClock).
+   */
+  function step(nowMs) {
+    if (disposed) return null;
+    if (round.state.phase === "prepare" && firstFrameWallMs !== null && fpsTier === null) {
+      // [VIS-01 #10] 2 seconds with no mature FPS window -> treat as insufficient stream (< 5 FPS).
+      if (nowMs - firstFrameWallMs >= 2000 && lastFps === null) {
+        fpsTier = "blocked";
+      }
+    }
+    maybeStartCountdown(nowMs);
+
+    round.dispatch({ type: "tick" }, nowMs);
+    notifyPhaseIfChanged();
+    recordStartIfNeeded();
+
+    const st = round.state;
+    const t = st.activeMs;
+    let scene = null;
+    let caption = "";
+    if (st.phase === "scored" || st.phase === "paused" || st.phase === "review" || st.phase === "demo") {
+      scene = sceneAt(episode, t);
+      if (scene) {
+        const offset = t - scene.startMs;
+        activeMedia?.show?.(scene, offset);
+        caption = captionAt(scene, offset);
+      }
+    }
+
+    const ui = snapshotState(null, null, scene, caption);
+    onUiUpdate(ui);
+    return ui;
+  }
+
+  function startDemo(nowMs) {
+    if (disposed) return;
+    activeCamera?.close?.();
+    activeCamera = null;
+    snapshot.clear();
+    round.dispatch({ type: "demo" }, nowMs);
+    notifyPhaseIfChanged();
+  }
+
+  function skipReview(nowMs) {
+    if (disposed) return;
+    round.dispatch({ type: "skip_review" }, nowMs);
+    notifyPhaseIfChanged();
+  }
+
+  function handleHide(nowMs) {
+    if (disposed) return;
+    const st = round.state;
+    if (st.phase === "result") {
+      // [UX-01 #20, UX-03 #22] Backgrounding on result clears RAM snapshot immediately.
+      snapshot.clear();
+      return;
+    }
+    if (st.phase === "review") {
+      // [UX-03 #22, PR #36 review] Backgrounding during "Вне зачёта" review immediately clears
+      // the RAM snapshot and closes the camera while preserving the locked scoreTenths and
+      // recording finish() strictly once via review -> result.
+      snapshot.clear();
+      activeCamera?.close?.();
+      activeCamera = null;
+      activeMedia?.pause?.();
+      round.dispatch({ type: "skip_review" }, nowMs);
+      notifyPhaseIfChanged();
+      onUiUpdate(snapshotState());
+      return;
+    }
+    if (st.phase === "demo") {
+      activeMedia?.pause?.();
+      return;
+    }
+    if (st.phase === "prepare") {
+      // Reopening the camera requires fresh calibration and FPS evidence.
+      activeCamera?.close?.();
+      activeCamera = null;
+      activeMedia?.pause?.();
+      snapshot.clear();
+      calibration.reset();
+      judge = null;
+      firstFrameWallMs = null;
+      fpsTier = null;
+      activeGapMs = cfg.normalGapMs;
+      lastFps = null;
+      lastP95Ms = null;
+      lastDelegate = null;
+      lastTension = 0;
+      lastQuality = { state: "missing", arrow: null, hint: "return_face" };
+      onUiUpdate(snapshotState());
+      return;
+    }
+    if (st.phase === "countdown" || st.phase === "scored" || st.phase === "paused") {
+      round.dispatch({ type: "hide" }, nowMs);
+      notifyPhaseIfChanged();
+      activeCamera?.close?.();
+      activeCamera = null;
+      activeMedia?.pause?.();
+      snapshot.clear();
+      onUiUpdate(snapshotState());
+    }
+  }
+
+  function mediaWait(nowMs) {
+    if (disposed) return;
+    const alreadyWaiting = round.state.mediaWaiting;
+    round.dispatch({ type: "media_wait" }, nowMs);
+    if (!alreadyWaiting && round.state.mediaWaiting) {
+      judge?.reset();
+      lastTension = 0;
+    }
+    notifyPhaseIfChanged();
+  }
+
+  function mediaReadySignal(nowMs) {
+    if (disposed) return;
+    round.dispatch({ type: "media_ready" }, nowMs);
+    notifyPhaseIfChanged();
+  }
+
+  function flagJudge() {
+    return progress?.flag?.(attemptId) ?? false;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    activeCamera?.close?.();
+    activeCamera = null;
+    activeMedia?.dispose?.();
+    activeMedia = null;
+    snapshot.clear();
+  }
+
+  function snapshotState(frame = null, cal = null, scene = null, caption = "") {
+    return {
+      attemptId,
+      round: round.state,
+      quality: lastQuality,
+      tension: lastTension,
+      fps: lastFps,
+      p95Ms: lastP95Ms,
+      fpsTier,
+      delegate: lastDelegate,
+      calibration: cal,
+      scene: scene ?? sceneAt(episode, round.state.activeMs),
+      caption,
+      frame,
+      snapshot: snapshot.current,
+    };
+  }
+
+  return {
+    attemptId,
+    round,
+    snapshot,
+    setMedia,
+    setCamera,
+    handleFrame,
+    step,
+    startDemo,
+    skipReview,
+    handleHide,
+    mediaWait,
+    mediaReadySignal,
+    flagJudge,
+    dispose,
+    get state() {
+      return snapshotState();
+    },
+  };
+}
+
+/**
+ * [UX-02 #21, UX-03 #22] Mount the full browser player UI.
+ *
+ * Accepts optional harness dependencies `{source, forceMute, report, onPhase, storageNamespace}`
+ * injected only by the local development rig (never by player/main.mjs in dist/).
+ */
+export async function mount({
+  source,
+  forceMute = false,
+  report = null,
+  onPhase = null,
+  storageNamespace,
+  makeModel,
+} = {}) {
+  notifyTelegramReady(window);
+
+  const el = id => document.getElementById(id);
+  const appEl = el("app");
+  const screens = {
+    home: el("screen-home"),
+    catalog: el("screen-catalog"),
+    invitation: el("screen-invitation"),
+    unavailable: el("screen-unavailable"),
+    privacy: el("screen-privacy"),
+    play: el("screen-play"),
+    result: el("screen-result"),
+  };
+
+  // Load config & catalog relative to player/ (works under /player/ and dist/player/).
+  const [cfgRes, catRes] = await Promise.all([
+    fetch(new URL("../config/mvp.json", import.meta.url)),
+    fetch(new URL("./catalog.json", import.meta.url)),
+  ]);
+  if (!cfgRes.ok || !catRes.ok) {
+    throw new Error("Failed to load config/mvp.json or player/catalog.json");
+  }
+  const cfg = await cfgRes.json();
+  const catalog = parseCatalog(await catRes.json());
+
+  const progress = openProgress(() => window.localStorage, {
+    namespace: storageNamespace || "tntl.v1",
+  });
+
+  let selectedMode = progress.settings.mode || "easy";
+  let soundEnabled = forceMute ? false : progress.settings.sound !== false;
+  let activePackId =
+    catalog.packs.some(p => p.id === progress.settings.packId)
+      ? progress.settings.packId
+      : catalog.packs[0].id;
+
+  const match = createMatchContext();
+  let activeSession = null;
+  let settledMatchOutcome = null;
+  let activeRaf = null;
+  let prepareAbort = null;
+  let prepareToken = 0;
+  // The session does not get the camera handle until its model is ready.
+  let cameraAbort = null;
+
+  function cancelPendingCamera() {
+    cameraAbort?.abort();
+    cameraAbort = null;
+  }
+  let currentEpisode = null;
+  let currentRef = null;
+  let smoothedPose = null;
+  let lastMetricsSentAt = 0;
+
+  const mirrorVideo = el("mirror");
+  // [QA-03 #29] Keep mirror video element strictly silent (defaultMuted, muted, volume=0) from mount.
+  applySound(mirrorVideo, false, true);
+  const maskCanvas = el("mask-canvas");
+  const maskCtx = maskCanvas.getContext("2d");
+
+  const stageRefs = {
+    dataset: el("episode-stage").dataset,
+    textBox: el("stage-text"),
+    imageBox: el("stage-image"),
+    imageHost: el("stage-image-host"),
+    imageCaption: el("stage-image-caption"),
+    videoBox: el("stage-video"),
+    videoHost: el("stage-video-host"),
+    cameraBadge: el("stage-camera-badge"),
+  };
+
+  function getActivePack() {
+    return catalog.packs.find(p => p.id === activePackId) ?? catalog.packs[0];
+  }
+
+  function showScreen(name) {
+    appEl.dataset.screen = name;
+    for (const [key, section] of Object.entries(screens)) {
+      if (section) section.hidden = key !== name;
+    }
+    if (name !== "result") {
+      activeSession?.snapshot?.clear?.();
+      el("snapshot-host").replaceChildren();
+    }
+    updatePilotSummaries();
+  }
+
+  function updatePilotSummaries() {
+    const s = progress.summary();
+    const text = `Попыток: ${s.starts} · Завершено: ${s.completed} · Отметок «Судья ошибся»: ${s.flags}`;
+    el("pilot-home-summary").textContent = text;
+    el("pilot-result-summary").textContent = text;
+  }
+
+  function syncModeButtons() {
+    el("mode-easy").setAttribute("aria-pressed", String(selectedMode === "easy"));
+    el("mode-poker").setAttribute("aria-pressed", String(selectedMode === "poker"));
+  }
+
+  function syncSoundButtons() {
+    const effective = forceMute ? false : soundEnabled;
+    const label = effective ? "Звук: вкл" : "Звук: выкл";
+    for (const btn of [el("home-sound"), el("play-sound")]) {
+      btn.textContent = label;
+      btn.setAttribute("aria-pressed", String(effective));
+      btn.disabled = Boolean(forceMute);
+    }
+    activeSession?.media?.setMuted?.(!effective);
+  }
+
+  function renderHome() {
+    syncModeButtons();
+    syncSoundButtons();
+    const pack = getActivePack();
+    const next = nextFresh(pack, progress.shown);
+    el("home-pack-hint").textContent =
+      next.kind === "fresh"
+        ? `Набор «${pack.title}» · Следующий выпуск: ${next.ref.title ?? next.ref.id}`
+        : `Все выпуски набора «${pack.title}» уже показаны — можно повторить или выбрать другой набор.`;
+    showScreen("home");
+  }
+
+  function renderCatalog() {
+    const container = el("catalog-list");
+    container.replaceChildren();
+    for (const pack of catalog.packs) {
+      const card = document.createElement("article");
+      card.className = "pack-card";
+      card.dataset.active = String(pack.id === activePackId);
+
+      const head = document.createElement("div");
+      head.className = "pack-head";
+      const h3 = document.createElement("h3");
+      h3.style.margin = "0";
+      h3.textContent = pack.title;
+      const badge = document.createElement("span");
+      badge.className = "badge-free";
+      badge.textContent = "Бесплатно";
+      head.append(h3, badge);
+
+      const desc = document.createElement("p");
+      desc.className = "muted-note";
+      desc.textContent = pack.description;
+
+      const list = document.createElement("div");
+      list.className = "ep-list";
+      for (const ref of pack.episodes) {
+        const seen = progress.shown.has(keyOf(ref));
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ep-btn";
+        btn.dataset.episodeId = ref.id;
+        btn.dataset.episodeVersion = String(ref.version);
+        const titleSpan = document.createElement("span");
+        titleSpan.textContent = ref.title ?? ref.id;
+        const tag = document.createElement("span");
+        tag.className = "ep-tag";
+        tag.dataset.seen = String(seen);
+        tag.textContent = seen ? "Показан" : "Новый";
+        btn.append(titleSpan, tag);
+        btn.addEventListener("click", () => {
+          activePackId = pack.id;
+          progress.saveSettings({ packId: activePackId });
+          const pick = match.selectEpisodeFromCatalog(ref, selectedMode);
+          void openPrepare(pick.ref, pick.mode);
+        });
+        list.append(btn);
+      }
+
+      card.append(head, desc, list);
+      container.append(card);
+    }
+    const duelBanner = el("catalog-duel-banner");
+    if (duelBanner) {
+      duelBanner.hidden = !(match.state.kind === "duel" && match.state.awaitingReplayPick);
+    }
+    showScreen("catalog");
+  }
+
+  function renderInvitation(entry) {
+    match.startChallenge(entry);
+    el("invite-title").textContent = `Сможешь продержаться дольше ${formatTenths(entry.score)}?`;
+    el("invite-meta").textContent =
+      `Выпуск: ${entry.target.id} (v${entry.target.version}) · Режим: ${modeLabel(entry.mode)} · Результат друга: ${formatTenths(entry.score)}`;
+    showScreen("invitation");
+  }
+
+  function teardownSession() {
+    prepareToken += 1;
+    cancelPendingCamera();
+    prepareAbort?.abort();
+    prepareAbort = null;
+    if (activeRaf !== null) {
+      cancelAnimationFrame(activeRaf);
+      activeRaf = null;
+    }
+    if (activeSession) {
+      activeSession.controller.dispose();
+      activeSession = null;
+    }
+    smoothedPose = null;
+    clearMaskCanvas();
+    appEl.dataset.phase = "idle";
+  }
+
+  function syncMaskCanvasSize() {
+    const rect = mirrorVideo.getBoundingClientRect();
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const cssW = Math.max(1, Math.round(rect.width || mirrorVideo.videoWidth || 320));
+    const cssH = Math.max(1, Math.round(rect.height || mirrorVideo.videoHeight || 240));
+    const physW = Math.round(cssW * dpr);
+    const physH = Math.round(cssH * dpr);
+    if (maskCanvas.width !== physW || maskCanvas.height !== physH) {
+      maskCanvas.width = physW;
+      maskCanvas.height = physH;
+    }
+    return { width: physW, height: physH };
+  }
+
+  function clearMaskCanvas() {
+    if (maskCtx && maskCanvas.width > 0 && maskCanvas.height > 0) {
+      maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+    }
+  }
+
+  function renderMaskOverlay(points, maskName) {
+    const box = syncMaskCanvasSize();
+    maskCtx.clearRect(0, 0, box.width, box.height);
+    if (!maskName || !mirrorVideo.videoWidth || !mirrorVideo.videoHeight) {
+      smoothedPose = null;
+      return;
+    }
+    const rawPose = maskPose(
+      points,
+      { width: mirrorVideo.videoWidth, height: mirrorVideo.videoHeight },
+      box,
+    );
+    smoothedPose = smoothMaskPose(smoothedPose, rawPose, 0.5);
+    if (smoothedPose) {
+      drawMask(maskCtx, maskName, smoothedPose);
+    }
+  }
+
+  function updatePlayUi(ui) {
+    const st = ui.round;
+    appEl.dataset.phase = st.phase;
+    el("hud-timer").textContent = formatRemaining(st.activeMs);
+
+    const mirrorWrap = el("mirror-wrap");
+    const stageEl = el("episode-stage");
+    const preparePanel = el("prepare-panel");
+    const countdownEl = el("countdown-overlay");
+    const composureBox = el("composure-box");
+    const framingArrow = el("framing-arrow");
+    const framingText = el("framing-text");
+    const framingIcon = el("framing-icon");
+    const subtitleEl = el("stage-subtitle");
+
+    el("banner-degraded").hidden = ui.fpsTier !== "degraded";
+    el("banner-review").hidden = st.phase !== "review";
+    if (st.phase === "review") {
+      el("review-text").textContent = `Вне зачёта · Счёт: ${formatTenths(st.scoreTenths)}`;
+    }
+    el("banner-autoplay").hidden = !st.mediaWaiting;
+
+    const inRound = st.phase === "scored" || st.phase === "paused" || st.phase === "review" || st.phase === "demo";
+    const isCameraScene = inRound && ui.scene?.type === "camera";
+    const largeMirror = st.phase === "prepare" || st.phase === "countdown" || st.phase === "paused" || isCameraScene;
+
+    mirrorWrap.classList.toggle("mirror-large", largeMirror);
+    mirrorWrap.classList.toggle("mirror-compact", !largeMirror);
+    stageEl.hidden = !inRound || st.phase === "paused" || isCameraScene;
+    if (isCameraScene) {
+      // Camera scene puts mirror front-and-center while keeping badge & subtitle visible.
+      stageEl.hidden = false;
+      stageRefs.textBox.hidden = true;
+      stageRefs.imageBox.hidden = true;
+      stageRefs.videoBox.hidden = true;
+      stageEl.style.minHeight = "0";
+      stageEl.style.padding = ui.caption ? "36px 12px 48px" : "36px 12px 12px";
+    } else {
+      stageEl.style.minHeight = "";
+      stageEl.style.padding = "";
+    }
+
+    preparePanel.hidden = st.phase !== "prepare";
+    countdownEl.hidden = st.phase !== "countdown";
+    if (st.phase === "countdown") {
+      countdownEl.textContent = String(Math.max(1, Math.ceil(st.countdownLeftMs / 1000)));
+    }
+
+    // Subtitles
+    subtitleEl.textContent = ui.caption || "";
+    subtitleEl.hidden = !ui.caption;
+
+    // Framing indicator (strictly framing only)
+    const q = ui.quality;
+    if (st.phase === "paused") {
+      mirrorWrap.dataset.framing = "paused";
+      framingIcon.textContent = "⏸";
+      const extra = q.hint === "too_dark" ? " · Слишком темно — добавь света" : " · Верни лицо в рамку";
+      framingText.textContent = `Пауза ${st.pauses} из ${cfg.maxPauses}${extra}`;
+      framingArrow.hidden = !q.arrow;
+      if (q.arrow) framingArrow.textContent = ARROW_GLYPHS[q.arrow] ?? "";
+    } else if (q.state === "near_edge" && (st.phase === "scored" || st.phase === "prepare")) {
+      mirrorWrap.dataset.framing = "near_edge";
+      framingIcon.textContent = ARROW_GLYPHS[q.arrow] ?? "↔";
+      framingText.textContent = "Лицо у края";
+      framingArrow.hidden = !q.arrow;
+      if (q.arrow) framingArrow.textContent = ARROW_GLYPHS[q.arrow] ?? "";
+    } else if (q.state === "ok") {
+      mirrorWrap.dataset.framing = "ok";
+      framingIcon.textContent = "✓";
+      framingText.textContent = st.phase === "prepare" ? "Лицо в рамке" : "В кадре";
+      framingArrow.hidden = true;
+    } else if (st.phase === "demo") {
+      mirrorWrap.dataset.framing = "idle";
+      framingIcon.textContent = "▶";
+      framingText.textContent = "Демо без зачёта";
+      framingArrow.hidden = true;
+    } else {
+      mirrorWrap.dataset.framing = "bad";
+      framingIcon.textContent = "!";
+      framingText.textContent = hintText(q.hint);
+      framingArrow.hidden = true;
+    }
+
+    // Separate composure / smile tension meter (shape + icon + text)
+    composureBox.hidden = st.phase !== "scored";
+    if (st.phase === "scored") {
+      const pct = Math.round(Math.min(1, Math.max(0, ui.tension)) * 100);
+      el("composure-fill").style.width = `${pct}%`;
+      const bar = composureBox.querySelector("[role='progressbar']");
+      bar?.setAttribute("aria-valuenow", String(pct));
+      if (ui.tension >= 0.7) {
+        composureBox.dataset.level = "high";
+        el("composure-icon").textContent = "▲";
+        el("composure-label").textContent = "Сдержи улыбку!";
+      } else if (ui.tension >= 0.35) {
+        composureBox.dataset.level = "warn";
+        el("composure-icon").textContent = "◆";
+        el("composure-label").textContent = "Сдержи улыбку";
+      } else {
+        composureBox.dataset.level = "calm";
+        el("composure-icon").textContent = "▬";
+        el("composure-label").textContent = "Спокойно";
+      }
+    }
+
+    // Calibration progress UI
+    if (st.phase === "prepare") {
+      if (ui.fpsTier === "blocked") {
+        el("cal-progress-wrap").hidden = true;
+        el("prepare-message").textContent =
+          "Устройство обрабатывает камеру медленнее 5 кадров/с — честный зачёт невозможен.";
+        el("btn-enable-camera").hidden = true;
+        el("btn-demo").hidden = false;
+        el("btn-back-pack").hidden = false;
+      } else if (ui.calibration) {
+        el("cal-progress-wrap").hidden = false;
+        el("cal-fill").style.width = `${Math.round((ui.calibration.progress ?? 0) * 100)}%`;
+        el("cal-hint").textContent = ui.calibration.hint
+          ? hintText(ui.calibration.hint)
+          : ui.calibration.ready
+            ? "Нейтральное лицо зафиксировано — запускаем отсчёт…"
+            : "Держи спокойное лицо 1 секунду…";
+      }
+    }
+
+    // Draw 2D mask ONLY on camera scene with configured mask.
+    if (ui.frame) {
+      const activeMask = isCameraScene ? ui.scene?.mask ?? null : null;
+      renderMaskOverlay(ui.frame.points, activeMask);
+    }
+
+    // Optional private local metrics callback (only present when injected by local rig [DST-01 #24]).
+    if (report && ui.frame && Number.isFinite(ui.frame.fps) && Number.isFinite(ui.frame.p95Ms)) {
+      if (ui.frame.nowMs - lastMetricsSentAt >= 5000) {
+        lastMetricsSentAt = ui.frame.nowMs;
+        try {
+          report({
+            fps: Number(ui.frame.fps.toFixed(2)),
+            p95_ms: Math.round(ui.frame.p95Ms),
+            delegate: ui.frame.delegate,
+          });
+        } catch {
+          // Ignore dev reporting errors.
+        }
+      }
+    }
+
+    if (st.phase === "result" || st.phase === "aborted") {
+      settledMatchOutcome = match.settleAttempt({
+        attemptId: ui.attemptId,
+        ref: currentRef,
+        scoreTenths: st.scoreTenths,
+        isAborted: st.phase === "aborted",
+        isDemo: st.reason === "demo_complete",
+      });
+      renderResultScreen(ui, settledMatchOutcome);
+    }
+  }
+
+  function renderResultScreen(ui, matchOutcome) {
+    if (activeRaf !== null) {
+      cancelAnimationFrame(activeRaf);
+      activeRaf = null;
+    }
+    const st = ui.round;
+    const isAborted = st.phase === "aborted";
+    const isDemo = st.reason === "demo_complete";
+    const isWin = st.reason === "win";
+
+    el("share-feedback").hidden = true;
+    el("share-feedback").textContent = "";
+
+    el("result-eyebrow").textContent = isAborted
+      ? "Попытка прервана"
+      : isDemo
+        ? "Просмотр без зачёта"
+        : isWin
+          ? "Победа!"
+          : "Улыбка поймана";
+
+    el("result-headline").textContent = isAborted
+      ? "Попытка прервана"
+      : isDemo
+        ? currentEpisode?.title ?? "Демо завершено"
+        : isWin
+          ? "Ты продержался всю минуту!"
+          : "Судья зафиксировал улыбку";
+
+    el("result-score").textContent = isAborted || isDemo ? "—" : formatTenths(st.scoreTenths);
+
+    const reasonMap = {
+      win: "60,0 с активного зачётного времени без срыва.",
+      smile: `Счёт зафиксирован на ${formatTenths(st.scoreTenths)} в режиме «${modeLabel(selectedMode)}».`,
+      max_pauses: "Превышен лимит технических пауз (3-й выход лица из рабочей зоны).",
+      pause_timeout: "Лицо отсутствовало в рабочей зоне более 15 секунд.",
+      hidden: "Приложение было свёрнуто во время зачётного раунда.",
+      demo_complete: "Выпуск просмотрен без зачёта.",
+    };
+    el("result-reason").textContent = reasonMap[st.reason] ?? "";
+
+    // Pure rendering of already-settled challenge or pass-phone duel outcome [PR #36 review].
+    const duelBox = el("result-duel-box");
+    if (matchOutcome?.kind === "challenge") {
+      const friend = matchOutcome.friendScore;
+      const mine = matchOutcome.myScore;
+      const verdict =
+        mine > friend ? "Ты обошёл друга!" : mine < friend ? "Друг продержался дольше." : "Ничья до десятых секунды!";
+      duelBox.textContent = `Вызов друга: ${formatTenths(friend)} · Твой результат: ${formatTenths(mine)} · ${verdict}`;
+      duelBox.hidden = false;
+    } else if (matchOutcome?.kind === "duel") {
+      const cmp = matchOutcome.comparison;
+      const verdict =
+        cmp.winner === "player2"
+          ? "Игрок 2 победил!"
+          : cmp.winner === "player1"
+            ? "Игрок 1 победил!"
+            : "Ничья!";
+      duelBox.textContent = `Игрок 1: ${formatTenths(cmp.player1.scoreTenths)} · Игрок 2: ${formatTenths(cmp.player2.scoreTenths)} · ${verdict}`;
+      duelBox.hidden = false;
+    } else {
+      duelBox.hidden = true;
+    }
+
+    // RAM Snapshot rendering (never created for aborted or demo).
+    const snapSlot = el("snapshot-slot");
+    const snapHost = el("snapshot-host");
+    snapHost.replaceChildren();
+    if (!isAborted && !isDemo && ui.snapshot && ui.snapshot.width > 0) {
+      snapHost.append(ui.snapshot);
+      snapSlot.hidden = false;
+    } else {
+      snapSlot.hidden = true;
+    }
+
+    el("btn-challenge").hidden = isAborted || isDemo;
+    el("btn-pass-phone").hidden = isAborted || isDemo;
+    el("btn-next-episode").hidden = isAborted;
+    el("btn-retry-round").hidden = !isAborted;
+    el("btn-flag-judge").hidden = isAborted || isDemo;
+    el("btn-flag-judge").disabled = false;
+    el("btn-flag-judge").textContent = "Судья ошибся";
+
+    showScreen("result");
+  }
+
+  async function openPrepare(ref, mode) {
+    teardownSession();
+    const myToken = ++prepareToken;
+    prepareAbort = new AbortController();
+    const signal = prepareAbort.signal;
+
+    selectedMode = mode;
+    currentRef = ref;
+    syncSoundButtons();
+
+    el("hud-episode-title").textContent = ref.title ?? ref.id;
+    el("hud-timer").textContent = "60,0 с";
+    el("prepare-panel").hidden = false;
+    el("prepare-rule").textContent = modeRule(mode);
+    el("prepare-message").textContent = "Загружаем материалы выпуска…";
+    el("cal-progress-wrap").hidden = true;
+    el("btn-enable-camera").hidden = true;
+    el("btn-retry-camera").hidden = true;
+    el("btn-retry-media").hidden = true;
+    el("btn-demo").hidden = true;
+    el("btn-back-pack").hidden = false;
+    el("banner-degraded").hidden = true;
+    el("banner-review").hidden = true;
+    el("banner-autoplay").hidden = true;
+    el("episode-stage").hidden = true;
+    el("mirror-wrap").classList.add("mirror-large");
+    el("mirror-wrap").classList.remove("mirror-compact");
+    el("mirror-wrap").dataset.framing = "idle";
+    el("framing-text").textContent = "Камера выключена";
+    el("framing-arrow").hidden = true;
+    el("composure-box").hidden = true;
+    el("countdown-overlay").hidden = true;
+    showScreen("play");
+    onPhase?.("prepare", 0);
+
+    try {
+      const epUrl = new URL(`./${episodePath(ref.id, ref.version)}`, import.meta.url);
+      const res = await fetch(epUrl, { signal });
+      if (!res.ok) throw new Error(`episode_fetch_${res.status}`);
+      const episode = compileEpisode(await res.json());
+      if (myToken !== prepareToken || signal.aborted) return;
+      currentEpisode = episode;
+      el("hud-episode-title").textContent = episode.title;
+
+      const baseUrl = new URL(`./${episodeBaseDir(ref.id, ref.version)}/`, import.meta.url);
+      const sessionController = createSessionController({
+        cfg,
+        episode,
+        ref,
+        mode,
+        progress,
+        video: mirrorVideo,
+        maskCanvas,
+        onPhase: (phase, activeMs) => onPhase?.(phase, activeMs),
+        onUiUpdate: updatePlayUi,
+      });
+
+      const media = await prepareMedia(episode, baseUrl, {
+        signal,
+        forceMute,
+        soundEnabled,
+        stage: stageRefs,
+        onMediaWait: () => sessionController.mediaWait(performance.now()),
+        onMediaReady: () => sessionController.mediaReadySignal(performance.now()),
+        onAutoplayBlocked: () => {
+          el("banner-autoplay").hidden = false;
+        },
+      });
+      if (myToken !== prepareToken || signal.aborted) {
+        media.dispose();
+        sessionController.dispose();
+        return;
+      }
+
+      sessionController.setMedia(media);
+      activeSession = { controller: sessionController, media, episode, ref, mode };
+      el("prepare-message").textContent = "Включи камеру и держи спокойное лицо 1 секунду.";
+      el("btn-enable-camera").hidden = false;
+      el("btn-demo").hidden = false;
+    } catch (err) {
+      if (myToken !== prepareToken || signal.aborted) return;
+      el("prepare-message").textContent = "Не удалось загрузить материалы выпуска. Попытка не засчитана как поражение.";
+      el("btn-retry-media").hidden = false;
+      el("btn-back-pack").hidden = false;
+      el("btn-enable-camera").hidden = true;
+      el("btn-demo").hidden = true;
+    }
+  }
+
+  async function enableCameraForActiveSession() {
+    if (!activeSession || document.hidden) return;
+    const myToken = prepareToken;
+    const { controller } = activeSession;
+    if (controller.round.state.phase !== "prepare") return;
+
+    cancelPendingCamera();
+    const launchAbort = new AbortController();
+    cameraAbort = launchAbort;
+    const signal = launchAbort.signal;
+
+    el("btn-enable-camera").hidden = true;
+    el("btn-retry-camera").hidden = true;
+    el("prepare-message").textContent = "Запрашиваем камеру и запускаем модель распознавания…";
+
+    try {
+      const cam = await openCamera({
+        video: mirrorVideo,
+        source,
+        makeModel,
+        signal,
+        onFrame: frame => {
+          if (myToken !== prepareToken) return;
+          controller.handleFrame(frame);
+        },
+        onError: () => {
+          if (myToken !== prepareToken) return;
+          el("prepare-message").textContent = "Камера или модель остановились. Попробуй снова или смотри пример без зачёта.";
+          el("btn-retry-camera").hidden = false;
+          el("btn-demo").hidden = false;
+        },
+      });
+      if (myToken !== prepareToken || signal.aborted || controller.round.state.phase !== "prepare") {
+        cam.close();
+        return;
+      }
+      controller.setCamera(cam);
+      el("prepare-message").textContent = "";
+      startLoop(myToken, controller);
+    } catch (err) {
+      // Aborted launches (teardown or backgrounding) already own their UI state.
+      if (myToken !== prepareToken || signal.aborted) return;
+      el("prepare-message").textContent =
+        err?.name === "NotAllowedError"
+          ? "Доступ к камере отклонён. Ты можешь посмотреть выпуск без зачёта или попробовать снова."
+          : "Не удалось включить камеру. Проверь разрешение и попробуй снова.";
+      el("btn-retry-camera").hidden = false;
+      el("btn-demo").hidden = false;
+    }
+  }
+
+  function startLoop(token, controller) {
+    if (activeRaf !== null) cancelAnimationFrame(activeRaf);
+    const tick = () => {
+      if (token !== prepareToken || !activeSession) return;
+      controller.step(performance.now());
+      const phase = controller.round.state.phase;
+      if (phase !== "result" && phase !== "aborted") {
+        activeRaf = requestAnimationFrame(tick);
+      } else {
+        activeRaf = null;
+      }
+    };
+    activeRaf = requestAnimationFrame(tick);
+  }
+
+  // Wire buttons & global lifecycle listeners.
+  el("mode-easy").addEventListener("click", () => {
+    selectedMode = "easy";
+    progress.saveSettings({ mode: "easy" });
+    syncModeButtons();
+  });
+  el("mode-poker").addEventListener("click", () => {
+    selectedMode = "poker";
+    progress.saveSettings({ mode: "poker" });
+    syncModeButtons();
+  });
+
+  const toggleSound = () => {
+    if (forceMute) return;
+    soundEnabled = !soundEnabled;
+    progress.saveSettings({ sound: soundEnabled });
+    syncSoundButtons();
+  };
+  el("home-sound").addEventListener("click", toggleSound);
+  el("play-sound").addEventListener("click", toggleSound);
+
+  el("btn-play").addEventListener("click", () => {
+    match.startSolo();
+    const pack = getActivePack();
+    const next = nextFresh(pack, progress.shown);
+    if (next.kind === "fresh") {
+      void openPrepare(next.ref, selectedMode);
+    } else {
+      renderCatalog();
+    }
+  });
+
+  el("btn-packs").addEventListener("click", () => {
+    match.startSolo();
+    renderCatalog();
+  });
+  el("btn-privacy").addEventListener("click", () => showScreen("privacy"));
+
+  for (const btn of document.querySelectorAll("[data-nav]")) {
+    btn.addEventListener("click", () => {
+      teardownSession();
+      match.startSolo();
+      if (btn.dataset.nav === "catalog") renderCatalog();
+      else renderHome();
+    });
+  }
+
+  el("btn-accept-invite").addEventListener("click", () => {
+    if (match.state.kind !== "challenge") return;
+    const inv = match.state.invitation;
+    void openPrepare(
+      { id: inv.target.id, version: inv.target.version },
+      inv.mode,
+    );
+  });
+
+  el("btn-exit-play").addEventListener("click", () => {
+    teardownSession();
+    match.startSolo();
+    renderHome();
+  });
+  el("btn-back-pack").addEventListener("click", () => {
+    teardownSession();
+    renderCatalog();
+  });
+
+  el("btn-enable-camera").addEventListener("click", () => void enableCameraForActiveSession());
+  el("btn-retry-camera").addEventListener("click", () => void enableCameraForActiveSession());
+  el("btn-retry-media").addEventListener("click", () => {
+    if (currentRef) void openPrepare(currentRef, selectedMode);
+  });
+
+  el("btn-demo").addEventListener("click", () => {
+    if (!activeSession) return;
+    const myToken = prepareToken;
+    cancelPendingCamera();
+    activeSession.controller.startDemo(performance.now());
+    startLoop(myToken, activeSession.controller);
+  });
+
+  el("btn-skip-review").addEventListener("click", () => {
+    activeSession?.controller.skipReview(performance.now());
+  });
+
+  el("btn-resume-media").addEventListener("click", () => {
+    activeSession?.media?.play?.();
+  });
+
+  el("btn-challenge").addEventListener("click", async () => {
+    if (!activeSession || !currentRef) return;
+    const score = activeSession.controller.round.state.scoreTenths ?? 0;
+    const token = encodeChallenge(currentRef, selectedMode, score);
+    const link = challengeURL(cfg.miniAppUrl, token, window.location.href);
+    const shareText = `Я продержался ${formatTenths(score)} в «Держи лицо» (${modeLabel(selectedMode)})! Попробуй не улыбнуться:`;
+
+    const outcome = await deliverChallengeLink({
+      link,
+      shareText,
+      webApp: window.Telegram?.WebApp,
+      nav: navigator,
+    });
+    const feedback = el("share-feedback");
+    if (outcome.status === "cancelled") return;
+    feedback.replaceChildren();
+    if (outcome.status === "telegram") {
+      feedback.textContent = "Открыто окно отправки вызова в Telegram.";
+    } else if (outcome.status === "shared") {
+      feedback.textContent = "Вызов отправлен.";
+    } else {
+      // [SOC-02 #18, PR #36 review] "Скопирована" only after a real writeText(); otherwise the
+      // link is rendered as selectable text for a manual copy.
+      feedback.append(outcome.status === "copied" ? "Ссылка скопирована: " : "Скопируй ссылку вручную: ");
+      const linkEl = document.createElement("span");
+      linkEl.className = "share-link";
+      linkEl.textContent = link;
+      feedback.append(linkEl);
+    }
+    feedback.dataset.shareStatus = outcome.status;
+    feedback.hidden = false;
+  });
+
+  el("btn-pass-phone").addEventListener("click", () => {
+    if (!activeSession || !currentRef) return;
+    const score = activeSession.controller.round.state.scoreTenths ?? 0;
+    const pack = getActivePack();
+    const step = match.startDuel(selectedMode, { ref: currentRef, scoreTenths: score }, pack, progress.shown);
+    if (step.action === "prepare") {
+      void openPrepare(step.ref, step.mode);
+    } else {
+      // [SOC-01 #17, PR #36 review] Exhausted pack opens catalog WITH duel preserved & replay warning banner.
+      renderCatalog();
+    }
+  });
+
+  el("btn-next-episode").addEventListener("click", () => {
+    match.startSolo();
+    const pack = getActivePack();
+    const next = nextFresh(pack, progress.shown);
+    if (next.kind === "fresh") {
+      void openPrepare(next.ref, selectedMode);
+    } else {
+      renderCatalog();
+    }
+  });
+
+  el("btn-retry-round").addEventListener("click", () => {
+    if (currentRef) void openPrepare(currentRef, selectedMode);
+  });
+
+  el("btn-result-packs").addEventListener("click", () => {
+    teardownSession();
+    match.startSolo();
+    renderCatalog();
+  });
+
+  el("btn-flag-judge").addEventListener("click", () => {
+    if (!activeSession) return;
+    activeSession.controller.flagJudge();
+    el("btn-flag-judge").disabled = true;
+    el("btn-flag-judge").textContent = "Отмечено: судья ошибся";
+    updatePilotSummaries();
+  });
+
+  // [UX-03 #22, Spec v0.5 §4] Backgrounding/pagehide immediately closes camera and clears RAM snapshot.
+  const onBackground = () => {
+    if (!activeSession) {
+      cancelPendingCamera();
+      return;
+    }
+    const { controller } = activeSession;
+    const wasPrepare = controller.round.state.phase === "prepare";
+    const hadCameraLaunch = cameraAbort !== null;
+    // [UX-03 #22, PR #36 review] Cancel an in-flight camera start (stream may already be live
+    // while the model is still loading) BEFORE the controller handles the hide.
+    cancelPendingCamera();
+    controller.handleHide(performance.now());
+    if (wasPrepare && hadCameraLaunch) {
+      if (activeRaf !== null) {
+        cancelAnimationFrame(activeRaf);
+        activeRaf = null;
+      }
+      smoothedPose = null;
+      clearMaskCanvas();
+      el("cal-progress-wrap").hidden = true;
+      el("mirror-wrap").dataset.framing = "idle";
+      el("framing-icon").textContent = "◎";
+      el("framing-text").textContent = "Камера выключена";
+      el("framing-arrow").hidden = true;
+      el("prepare-message").textContent =
+        "Камера выключилась, пока приложение было свёрнуто. Включи её снова, чтобы начать калибровку.";
+      el("btn-enable-camera").hidden = true;
+      el("btn-retry-camera").hidden = false;
+      el("btn-demo").hidden = false;
+    }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) onBackground();
+  });
+  window.addEventListener("pagehide", onBackground);
+
+  // Initial route resolution (camera stays strictly OFF).
+  const entry = openEntry({
+    webApp: window.Telegram?.WebApp,
+    search: window.location.search,
+    catalog,
+    progress,
+  });
+  if (entry.screen === "invitation") {
+    renderInvitation(entry);
+  } else if (entry.screen === "unavailable") {
+    showScreen("unavailable");
+  } else {
+    renderHome();
+  }
+
+  return {
+    catalog,
+    progress,
+    get session() {
+      return activeSession?.controller ?? null;
+    },
+  };
+}

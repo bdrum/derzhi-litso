@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "hardMargin": 0.02,
+  "warnMargin": 0.08,
+  "minFaceHeight": 0.26,
+  "minLuma": 40,
+  "easyMin": 0.5,
+  "pokerMean": 0.22,
+  "smirkPeak": 0.32,
+  "smirkAsym": 0.18,
+  "calibrateMs": 1000,
+  "neutralMax": 0.25,
+  "neutralRange": 0.12,
+  "confirmMs": 500,
+  "returnMs": 300,
+  "pauseMs": 15000,
+  "maxPauses": 2,
+  "normalGapMs": 200,
+  "slowGapMs": 350,
+  "miniAppUrl": null
+}

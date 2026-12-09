@@ -1,0 +1,50 @@
+{
+  "id": "cat-interview",
+  "version": 1,
+  "title": "Интервью с котом",
+  "scenes": [
+    {
+      "type": "text",
+      "durationMs": 10000,
+      "text": "Выпуск 2: серьёзное собеседование. Улыбка — автоматический провал."
+    },
+    {
+      "type": "image",
+      "durationMs": 12000,
+      "src": "assets/card.webp",
+      "alt": "Бирюзовая тестовая карточка интервью",
+      "caption": "Кандидат смотрит прямо в камеру",
+      "audio": "assets/beat1.wav",
+      "captions": [
+        { "startMs": 0, "endMs": 4000, "text": "Первый вопрос: где ваши лапки?" },
+        { "startMs": 4500, "endMs": 11000, "text": "Отвечайте без единой ухмылки." }
+      ]
+    },
+    {
+      "type": "text",
+      "durationMs": 13000,
+      "text": "В резюме указано: «уронил кружку в три ночи, но с очень важным видом».",
+      "audio": "assets/beat2.wav",
+      "captions": [
+        { "startMs": 0, "endMs": 6000, "text": "Комиссия изучает ваше резюме." },
+        { "startMs": 6500, "endMs": 12500, "text": "Не улыбаться!" }
+      ]
+    },
+    {
+      "type": "camera",
+      "durationMs": 13000,
+      "mask": "cat",
+      "badge": "КОТ В КАДРЕ"
+    },
+    {
+      "type": "text",
+      "durationMs": 12000,
+      "text": "Поздравляем, вы приняты на должность главного хранителя серьёзного лица.",
+      "audio": "assets/beat3.wav",
+      "captions": [
+        { "startMs": 0, "endMs": 6000, "text": "Решение принято." },
+        { "startMs": 6500, "endMs": 11500, "text": "Держите лицо до самого конца." }
+      ]
+    }
+  ]
+}

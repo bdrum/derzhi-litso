@@ -1,0 +1,34 @@
+{
+  "id": "poker-call",
+  "version": 1,
+  "title": "Звонок в покерфейс",
+  "scenes": [
+    {
+      "type": "text",
+      "durationMs": 10000,
+      "text": "Выпуск 3: входящий видеозвонок. Попробуй сохранить каменное лицо."
+    },
+    {
+      "type": "video",
+      "durationMs": 20000,
+      "src": "assets/clip.mp4",
+      "captions": [
+        { "startMs": 0, "endMs": 10000, "text": "Алло, это отдел проверки серьёзности." },
+        { "startMs": 10000, "endMs": 20000, "text": "Камера включена, держи паузу." }
+      ]
+    },
+    {
+      "type": "image",
+      "durationMs": 15000,
+      "src": "assets/card.webp",
+      "alt": "Тестовая карточка входящего звонка",
+      "caption": "Собеседник ждёт твоей реакции"
+    },
+    {
+      "type": "camera",
+      "durationMs": 15000,
+      "mask": "glasses",
+      "badge": "ПОКЕРФЕЙС"
+    }
+  ]
+}

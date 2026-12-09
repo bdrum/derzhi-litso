@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "path": "episodes/continuous-reel/v1/assets/reel.mp4",
+      "author": "Project synthetic placeholder (ffmpeg lavfi)",
+      "license_or_basis": "Project-owned synthetic test asset (CC0-1.0)",
+      "version": 1
+    },
+    {
+      "path": "episodes/cat-interview/v1/assets/card.webp",
+      "author": "Project synthetic placeholder (ffmpeg lavfi)",
+      "license_or_basis": "Project-owned synthetic test asset (CC0-1.0)",
+      "version": 1
+    },
+    {
+      "path": "episodes/cat-interview/v1/assets/beat1.wav",
+      "author": "Project synthetic placeholder (ffmpeg lavfi)",
+      "license_or_basis": "Project-owned synthetic test asset (CC0-1.0)",
+      "version": 1
+    },
+    {
+      "path": "episodes/cat-interview/v1/assets/beat2.wav",
+      "author": "Project synthetic placeholder (ffmpeg lavfi)",
+      "license_or_basis": "Project-owned synthetic test asset (CC0-1.0)",
+      "version": 1
+    },
+    {
+      "path": "episodes/cat-interview/v1/assets/beat3.wav",
+      "author": "Project synthetic placeholder (ffmpeg lavfi)",
+      "license_or_basis": "Project-owned synthetic test asset (CC0-1.0)",
+      "version": 1
+    },
+    {
+      "path": "episodes/poker-call/v1/assets/clip.mp4",
+      "author": "Project synthetic placeholder (ffmpeg lavfi)",
+      "license_or_basis": "Project-owned synthetic test asset (CC0-1.0)",
+      "version": 1
+    },
+    {
+      "path": "episodes/poker-call/v1/assets/card.webp",
+      "author": "Project synthetic placeholder (ffmpeg lavfi)",
+      "license_or_basis": "Project-owned synthetic test asset (CC0-1.0)",
+      "version": 1
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "files": [
+    {
+      "path": "episodes/cat-interview/v1/assets/beat1.wav",
+      "kind": "audio",
+      "sha256": "4adef8798a46280e590078f849ea050af7f4b12351d599aa09622e4df7c13223",
+      "bytes": 57644,
+      "durationMs": 600,
+      "hasAudio": true
+    },
+    {
+      "path": "episodes/cat-interview/v1/assets/beat2.wav",
+      "kind": "audio",
+      "sha256": "e8eef81ba2e2a071f932841554191c9fe90dc9d42e5cb14a1a7e1949d072a253",
+      "bytes": 57644,
+      "durationMs": 600,
+      "hasAudio": true
+    },
+    {
+      "path": "episodes/cat-interview/v1/assets/beat3.wav",
+      "kind": "audio",
+      "sha256": "7576035a6681099ff5186ef73802cdd01ec5f7ed3737dc8a6d786818d5512d7d",
+      "bytes": 57644,
+      "durationMs": 600,
+      "hasAudio": true
+    },
+    {
+      "path": "episodes/cat-interview/v1/assets/card.webp",
+      "kind": "image",
+      "sha256": "087b4d238d67633ee67525699155fd298fa6340205f94d69865cfea4f195fa19",
+      "bytes": 310,
+      "durationMs": null,
+      "hasAudio": false
+    },
+    {
+      "path": "episodes/continuous-reel/v1/assets/reel.mp4",
+      "kind": "video",
+      "sha256": "20e49a4b671b728231ea56323d1ea47452b2d3a29bc38df6fd938e39ce1c3a38",
+      "bytes": 3005364,
+      "durationMs": 60000,
+      "hasAudio": true
+    },
+    {
+      "path": "episodes/poker-call/v1/assets/card.webp",
+      "kind": "image",
+      "sha256": "c65afc71ddc977cffc1efa45c39a211c745fb5573fe8357bd03faec95c6c7c55",
+      "bytes": 304,
+      "durationMs": null,
+      "hasAudio": false
+    },
+    {
+      "path": "episodes/poker-call/v1/assets/clip.mp4",
+      "kind": "video",
+      "sha256": "7f1ab5d75ac2aa60e6b062207f9e162e36b37cff5a2ee206799200ce5298b238",
+      "bytes": 1009259,
+      "durationMs": 20000,
+      "hasAudio": true
+    }
+  ]
+}

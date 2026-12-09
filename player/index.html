@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Держи лицо — не рассмейся за 60 секунд</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main id="app" class="shell" data-screen="loading" data-phase="idle">
+    <!-- [UX-02 #21] Home screen (camera stays OFF until user explicitly starts preparation) -->
+    <section id="screen-home" class="screen" hidden aria-label="Главная">
+      <header class="hero">
+        <p class="eyebrow">60 секунд · Локальная камера</p>
+        <h1>Держи лицо</h1>
+        <p class="lead">Смотри выпуск и не улыбайся целую минуту. Видео с камеры остаётся только в памяти телефона.</p>
+      </header>
+
+      <div class="card controls-card">
+        <div class="control-group" role="group" aria-label="Строгость судьи">
+          <span class="control-label">Режим судьи</span>
+          <div class="segmented">
+            <button type="button" id="mode-easy" class="seg-btn" data-mode="easy" aria-pressed="true">
+              <strong>Смешок</strong>
+              <small>Не улыбайся широко</small>
+            </button>
+            <button type="button" id="mode-poker" class="seg-btn" data-mode="poker" aria-pressed="false">
+              <strong>Покерфейс</strong>
+              <small>Серьёзное лицо, без ухмылок</small>
+            </button>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <button type="button" id="home-sound" class="btn-ghost" aria-pressed="true">Звук: вкл</button>
+          <button type="button" id="btn-packs" class="btn-ghost">Наборы</button>
+        </div>
+
+        <p id="home-pack-hint" class="muted-note"></p>
+        <button type="button" id="btn-play" class="btn-primary">Играть минуту</button>
+      </div>
+
+      <footer class="home-footer">
+        <button type="button" id="btn-privacy" class="btn-link">О камере, данных и лицензиях</button>
+        <p id="pilot-home-summary" class="pilot-summary" aria-live="polite"></p>
+      </footer>
+    </section>
+
+    <!-- [UX-02 #21] Pack & episode catalog (works with camera OFF) -->
+    <section id="screen-catalog" class="screen" hidden aria-label="Наборы выпусков">
+      <div class="top-bar">
+        <button type="button" class="btn-ghost" data-nav="home">← Назад</button>
+        <h2>Наборы</h2>
+      </div>
+      <div id="catalog-duel-banner" class="banner banner-warn" hidden role="status">
+        Все свежие выпуски набора показаны — выбери выпуск для повтора или другой набор, дуэль сохранится.
+      </div>
+      <div id="catalog-list" class="stack"></div>
+    </section>
+
+    <!-- [UX-02 #21] Challenge invitation screen (exact episode version & mode from startapp) -->
+    <section id="screen-invitation" class="screen" hidden aria-label="Вызов от друга">
+      <div class="card stack">
+        <p class="eyebrow">Вызов от друга</p>
+        <h2 id="invite-title">Прими вызов</h2>
+        <p id="invite-meta" class="lead"></p>
+        <p class="muted-note">Для честного зачёта понадобится фронтальная камера. Видео и оценки мимики обрабатываются только на твоём устройстве и никуда не отправляются.</p>
+        <button type="button" id="btn-accept-invite" class="btn-primary">Принять вызов</button>
+        <button type="button" class="btn-ghost" data-nav="home">На главную</button>
+      </div>
+    </section>
+
+    <!-- [UX-02 #21] Unavailable / removed episode version -->
+    <section id="screen-unavailable" class="screen" hidden aria-label="Выпуск недоступен">
+      <div class="card stack">
+        <p class="eyebrow">Ссылка устарела</p>
+        <h2>Эта версия выпуска снята с публикации</h2>
+        <p class="lead">Сравнение времени по другому выпуску или другой версии не проводится, чтобы дуэль оставалась честной.</p>
+        <button type="button" class="btn-primary" data-nav="catalog">Открыть наборы</button>
+        <button type="button" class="btn-ghost" data-nav="home">На главную</button>
+      </div>
+    </section>
+
+    <!-- [UX-02 #21] Privacy, RAM-only lifecycle and MediaPipe Apache 2.0 / telemetry disclosure -->
+    <section id="screen-privacy" class="screen" hidden aria-label="О камере и данных">
+      <div class="top-bar">
+        <button type="button" class="btn-ghost" data-nav="home">← Назад</button>
+        <h2>Камера, данные и лицензии</h2>
+      </div>
+      <div class="card stack prose">
+        <p><strong>Только камера, без микрофона.</strong> Приложение запрашивает доступ только к видеопотоку фронтальной камеры (<code>audio: false</code>). Микрофон и галерея не используются.</p>
+        <p><strong>Обработка только в оперативной памяти.</strong> Кадры видео, точки лица, оценки мимики и единственный стоп-кадр на экране результата живут только в ОЗУ вкладки, не сохраняются на диск и не передаются по сети. При уходе с результата или сворачивании приложения буфер стоп-кадра немедленно очищается.</p>
+        <p><strong>Ссылка вызова.</strong> В параметр <code>startapp</code> попадают только идентификатор и версия выпуска, режим и числовое время — без фото и данных пользователя.</p>
+        <p><strong>Лицензии и SDK.</strong> Используется локально размещённый <code>@mediapipe/tasks-vision@1.3.0</code> (<a href="../vendor/mediapipe-1.3.0/LICENSE" target="_blank" rel="noopener">LICENSE Apache 2.0</a> · <a href="../vendor/mediapipe-1.3.0/NOTICE" target="_blank" rel="noopener">NOTICE</a>). В соответствии со стандартной политикой SDK Google MediaPipe возможна стандартная техническая телеметрия SDK: <a href="https://developers.google.com/edge/mediapipe/solutions/privacy" target="_blank" rel="noopener">Уведомление Google</a>.</p>
+      </div>
+    </section>
+
+    <!-- [UX-02 #21 & UX-03 #22] Preparation, countdown, active round, pause and review stage -->
+    <section id="screen-play" class="screen play-screen" hidden aria-label="Игровой экран">
+      <header class="hud-bar">
+        <button type="button" id="btn-exit-play" class="btn-ghost btn-sm">Выйти</button>
+        <div class="hud-center">
+          <span id="hud-episode-title" class="hud-title"></span>
+          <span id="hud-timer" class="hud-timer" aria-live="off">60,0 с</span>
+        </div>
+        <button type="button" id="play-sound" class="btn-ghost btn-sm" aria-pressed="true">Звук</button>
+      </header>
+
+      <div id="banner-degraded" class="banner banner-warn" hidden role="status">
+        Камера работает медленнее нормы, точность ниже
+      </div>
+      <div id="banner-review" class="banner banner-review" hidden role="status">
+        <span id="review-text">Вне зачёта</span>
+        <button type="button" id="btn-skip-review" class="btn-primary btn-sm">К счёту →</button>
+      </div>
+      <div id="banner-autoplay" class="banner banner-warn" hidden role="alert">
+        <span>Нажми, чтобы продолжить воспроизведение со звуком</span>
+        <button type="button" id="btn-resume-media" class="btn-primary btn-sm">Продолжить</button>
+      </div>
+
+      <!-- Episode content stage (separate from front camera <video>) -->
+      <div id="episode-stage" class="episode-stage" data-scene-type="idle" hidden>
+        <div id="stage-text" class="stage-card stage-text" hidden></div>
+        <div id="stage-image" class="stage-card stage-image" hidden>
+          <div id="stage-image-host" class="media-host"></div>
+          <p id="stage-image-caption" class="stage-caption" hidden></p>
+        </div>
+        <div id="stage-video" class="stage-card stage-video" hidden>
+          <div id="stage-video-host" class="media-host"></div>
+        </div>
+        <p id="stage-camera-badge" class="camera-badge" hidden></p>
+        <p id="stage-subtitle" class="subtitle-bar" aria-live="polite" hidden></p>
+      </div>
+
+      <!-- Mirror container: large during prepare/paused/camera scene, compact corner during content -->
+      <div id="mirror-wrap" class="mirror-wrap mirror-large" data-framing="idle">
+        <div class="mirror-viewport">
+          <video id="mirror" class="mirror-video" muted playsinline aria-label="Зеркало фронтальной камеры"></video>
+          <canvas id="mask-canvas" class="mask-canvas" aria-hidden="true"></canvas>
+          <div id="framing-guide" class="framing-guide" aria-hidden="true"></div>
+          <div id="framing-arrow" class="framing-arrow" hidden aria-hidden="true"></div>
+          <div id="countdown-overlay" class="countdown-overlay" hidden aria-live="assertive">3</div>
+        </div>
+
+        <!-- Framing indicator (strictly framing only, distinct from composure meter [Spec §3]) -->
+        <div id="framing-status" class="status-pill framing-pill" role="status" aria-live="polite">
+          <span id="framing-icon" class="pill-icon" aria-hidden="true">◎</span>
+          <span id="framing-text">Подготовка</span>
+        </div>
+
+        <!-- Separate composure / smile tension indicator (shape + icon + label, not color-only) -->
+        <div id="composure-box" class="composure-box" data-level="calm" hidden>
+          <div class="composure-head">
+            <span id="composure-icon" aria-hidden="true">▬</span>
+            <span id="composure-label">Спокойно</span>
+          </div>
+          <div class="composure-track" role="progressbar" aria-label="Самообладание" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="composure-fill" class="composure-fill"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Prepare controls / calibration progress / camera error / low-FPS fallback -->
+      <div id="prepare-panel" class="card stack">
+        <p id="prepare-rule" class="rule-line"></p>
+        <div id="cal-progress-wrap" class="cal-progress-wrap" hidden>
+          <div class="cal-track"><div id="cal-fill" class="cal-fill"></div></div>
+          <span id="cal-hint" class="muted-note">Калибровка спокойного лица…</span>
+        </div>
+        <p id="prepare-message" class="lead" role="status"></p>
+        <div id="prepare-actions" class="action-stack">
+          <button type="button" id="btn-enable-camera" class="btn-primary">Включить камеру</button>
+          <button type="button" id="btn-retry-camera" class="btn-primary" hidden>Попробовать снова</button>
+          <button type="button" id="btn-retry-media" class="btn-primary" hidden>Повторить загрузку</button>
+          <button type="button" id="btn-demo" class="btn-ghost" hidden>Посмотреть пример без зачёта</button>
+          <button type="button" id="btn-back-pack" class="btn-ghost" hidden>В набор</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- [UX-03 #22] Result & Aborted screen -->
+    <section id="screen-result" class="screen" hidden aria-label="Итог попытки">
+      <div class="card stack result-card">
+        <p id="result-eyebrow" class="eyebrow"></p>
+        <h2 id="result-headline"></h2>
+        <p id="result-score" class="big-score"></p>
+        <p id="result-reason" class="lead"></p>
+
+        <div id="result-duel-box" class="duel-box" hidden></div>
+
+        <div id="snapshot-slot" class="snapshot-slot" hidden>
+          <p class="muted-note">Стоп-кадр хранится только в памяти до закрытия экрана</p>
+          <div id="snapshot-host" class="snapshot-host"></div>
+        </div>
+
+        <div id="result-actions" class="action-stack">
+          <button type="button" id="btn-challenge" class="btn-primary">Бросить вызов другу</button>
+          <p id="share-feedback" class="muted-note" hidden role="status"></p>
+          <button type="button" id="btn-pass-phone" class="btn-secondary">Передать телефон</button>
+          <button type="button" id="btn-next-episode" class="btn-secondary">Новый выпуск</button>
+          <button type="button" id="btn-retry-round" class="btn-primary" hidden>Начать заново</button>
+          <button type="button" id="btn-result-packs" class="btn-ghost">В набор</button>
+          <button type="button" id="btn-flag-judge" class="btn-link">Судья ошибся</button>
+        </div>
+
+        <p id="pilot-result-summary" class="pilot-summary"></p>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./main.mjs"></script>
+</body>
+</html>
