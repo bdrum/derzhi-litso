@@ -19,6 +19,13 @@ import { createPassPhoneDuel, openProgress } from "./storage.mjs";
 import { challengeURL, decodeChallenge, encodeChallenge, readStartParam } from "./challenge.mjs";
 import { drawMask, maskPose, smoothMaskPose } from "./masks.mjs";
 import { RamSnapshot } from "./snapshot.mjs";
+import {
+  ensureTelegramWebApp,
+  ensureWriteAccess,
+  renderShareCard,
+  sharePreparedMessage,
+  submitPhotoShare,
+} from "./share-card.mjs";
 
 const TELEGRAM_WEB_ORIGIN = "https://web.telegram.org";
 const ARROW_GLYPHS = { left: "←", right: "→", up: "↑", down: "↓" };
@@ -620,11 +627,13 @@ export async function mount({
     result: el("screen-result"),
   };
 
-  // Load config & catalog relative to player/ (works under /player/ and dist/player/).
-  const [cfgRes, catRes] = await Promise.all([
+  // Load Telegram WebApp SDK (only inside Telegram host), config & catalog in parallel.
+  const [, cfgRes, catRes] = await Promise.all([
+    ensureTelegramWebApp(window),
     fetch(new URL("../config/mvp.json", import.meta.url)),
     fetch(new URL("./catalog.json", import.meta.url)),
   ]);
+  notifyTelegramReady(window);
   if (!cfgRes.ok || !catRes.ok) {
     throw new Error("Failed to load config/mvp.json or player/catalog.json");
   }
@@ -1084,14 +1093,27 @@ export async function mount({
     const snapSlot = el("snapshot-slot");
     const snapHost = el("snapshot-host");
     snapHost.replaceChildren();
-    if (!isAborted && !isDemo && ui.snapshot && ui.snapshot.width > 0) {
+    const hasSnap = Boolean(!isAborted && !isDemo && ui.snapshot && ui.snapshot.width > 0);
+    if (hasSnap) {
       snapHost.append(ui.snapshot);
       snapSlot.hidden = false;
     } else {
       snapSlot.hidden = true;
     }
 
+    const canPhotoShare = Boolean(!isAborted && !isDemo && cfg.shareApiUrl && window.Telegram?.WebApp?.initData);
+    const photoToggle = el("share-photo-toggle");
+    if (photoToggle) photoToggle.hidden = !(canPhotoShare && hasSnap);
+    const chkPhoto = el("chk-share-photo");
+    if (chkPhoto) chkPhoto.checked = true;
+    const saveBotBtn = el("btn-save-bot");
+    if (saveBotBtn) {
+      saveBotBtn.hidden = !canPhotoShare;
+      saveBotBtn.disabled = false;
+    }
+
     el("btn-challenge").hidden = isAborted || isDemo;
+    el("btn-challenge").disabled = false;
     el("btn-pass-phone").hidden = isAborted || isDemo;
     el("btn-next-episode").hidden = isAborted;
     el("btn-retry-round").hidden = !isAborted;
@@ -1366,13 +1388,7 @@ export async function mount({
     activeSession?.media?.play?.();
   });
 
-  el("btn-challenge").addEventListener("click", async () => {
-    if (!activeSession || !currentRef) return;
-    const score = activeSession.controller.round.state.scoreTenths ?? 0;
-    const token = encodeChallenge(currentRef, selectedMode, score);
-    const link = challengeURL(cfg.miniAppUrl, token, window.location.href);
-    const shareText = `Я продержался ${formatTenths(score)} в «Держи лицо» (${modeLabel(selectedMode)})! Попробуй не улыбнуться:`;
-
+  async function deliverLinkOnly(link, shareText) {
     const outcome = await deliverChallengeLink({
       link,
       shareText,
@@ -1397,6 +1413,122 @@ export async function mount({
     }
     feedback.dataset.shareStatus = outcome.status;
     feedback.hidden = false;
+  }
+
+  async function runPhotoShare(shareMode, { fallbackLink = null, fallbackText = null } = {}) {
+    if (!activeSession || !currentRef) return;
+    const webApp = window.Telegram?.WebApp;
+    const initData = webApp?.initData;
+    const feedback = el("share-feedback");
+    const challengeBtn = el("btn-challenge");
+    const saveBotBtn = el("btn-save-bot");
+
+    const st = activeSession.controller.round.state;
+    const score = st.scoreTenths ?? 0;
+    const isWin = st.reason === "win";
+    const token = encodeChallenge(currentRef, selectedMode, score);
+    const episodeTitle = currentEpisode?.title ?? currentRef.title ?? currentRef.id;
+
+    if (!cfg.shareApiUrl || !initData) {
+      if (fallbackLink) await deliverLinkOnly(fallbackLink, fallbackText);
+      return;
+    }
+
+    challengeBtn.disabled = true;
+    if (saveBotBtn) saveBotBtn.disabled = true;
+    feedback.replaceChildren();
+    feedback.textContent = shareMode === "bot" ? "Отправляем карточку в чат с ботом…" : "Готовим карточку с фото…";
+    feedback.hidden = false;
+
+    try {
+      const allowed = await ensureWriteAccess(webApp);
+      if (!allowed) {
+        feedback.textContent = "Нужно разрешение на сообщения от бота, чтобы отправлять карточки с фото.";
+        if (fallbackLink) await deliverLinkOnly(fallbackLink, fallbackText);
+        return;
+      }
+
+      const imageDataUrl = renderShareCard({
+        snapshotCanvas: activeSession.controller.snapshot?.current ?? null,
+        scoreText: formatTenths(score),
+        modeText: modeLabel(selectedMode),
+        episodeTitle,
+        isWin,
+      });
+
+      const res = await submitPhotoShare({
+        apiUrl: cfg.shareApiUrl,
+        initData,
+        mode: shareMode,
+        token,
+        episodeTitle,
+        imageDataUrl,
+      });
+
+      if (!res.ok) {
+        if (res.error === "bot_write_required") {
+          feedback.textContent =
+            "Открой чат @try_to_not_laugh_bot и нажми Start, чтобы бот мог отправлять карточки с фото.";
+          return;
+        }
+        if (fallbackLink) {
+          await deliverLinkOnly(fallbackLink, fallbackText);
+          return;
+        }
+        feedback.textContent = res.message || "Не удалось отправить карточку. Попробуй снова.";
+        return;
+      }
+
+      if (shareMode === "bot") {
+        feedback.textContent = "Карточка отправлена в чат с ботом @try_to_not_laugh_bot!";
+        feedback.dataset.shareStatus = "bot_photo";
+        return;
+      }
+
+      if (res.preparedMessageId && typeof webApp?.shareMessage === "function") {
+        const shared = await sharePreparedMessage(webApp, res.preparedMessageId);
+        feedback.textContent = shared.sent
+          ? "Вызов с фото отправлен (копия сохранена в чате с ботом)."
+          : "Карточка сохранена в чате с ботом — её можно переслать другу.";
+        feedback.dataset.shareStatus = shared.sent ? "telegram_photo" : "bot_photo";
+      } else {
+        feedback.textContent = "Карточка сохранена в чате с ботом — перешли её другу!";
+        feedback.dataset.shareStatus = "bot_photo";
+      }
+    } catch {
+      if (fallbackLink) {
+        await deliverLinkOnly(fallbackLink, fallbackText);
+      } else {
+        feedback.textContent = "Ошибка сети при отправке карточки. Попробуй снова.";
+      }
+    } finally {
+      challengeBtn.disabled = false;
+      if (saveBotBtn) saveBotBtn.disabled = false;
+    }
+  }
+
+  el("btn-challenge").addEventListener("click", async () => {
+    if (!activeSession || !currentRef) return;
+    const score = activeSession.controller.round.state.scoreTenths ?? 0;
+    const token = encodeChallenge(currentRef, selectedMode, score);
+    const link = challengeURL(cfg.miniAppUrl, token, window.location.href);
+    const shareText = `Я продержался ${formatTenths(score)} в «Держи лицо» (${modeLabel(selectedMode)})! Попробуй не улыбнуться:`;
+
+    const chkPhoto = el("chk-share-photo");
+    const wantPhoto = Boolean(
+      cfg.shareApiUrl &&
+      window.Telegram?.WebApp?.initData &&
+      (!el("share-photo-toggle") || el("share-photo-toggle").hidden || chkPhoto?.checked),
+    );
+    if (wantPhoto) {
+      await runPhotoShare("challenge", { fallbackLink: link, fallbackText: shareText });
+      return;
+    }
+    await deliverLinkOnly(link, shareText);
+  });
+
+  el("btn-save-bot")?.addEventListener("click", async () => {
+    await runPhotoShare("bot");
   });
 
   el("btn-pass-phone").addEventListener("click", () => {

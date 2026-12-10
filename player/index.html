@@ -124,7 +124,8 @@
       </div>
       <div class="card stack prose">
         <p><strong>Только камера, без микрофона.</strong> Приложение запрашивает доступ только к видеопотоку фронтальной камеры (<code>audio: false</code>). Микрофон и галерея не используются.</p>
-        <p><strong>Обработка только в оперативной памяти.</strong> Кадры видео, точки лица, оценки мимики и единственный стоп-кадр на экране результата живут только в ОЗУ вкладки, не сохраняются на диск и не передаются по сети. При уходе с результата или сворачивании приложения буфер стоп-кадра немедленно очищается.</p>
+        <p><strong>Обработка только в оперативной памяти.</strong> Кадры видео, точки лица, оценки мимики и единственный стоп-кадр на экране результата живут только в ОЗУ вкладки и не сохраняются на диск. При уходе с результата или сворачивании приложения буфер стоп-кадра немедленно очищается.</p>
+        <p><strong>Отправка результата с фото (по желанию).</strong> Стоп-кадр никогда не отправляется сам по себе. Только если ты сам нажал отправку с фото, готовая карточка одноразово передаётся через наш сервер в Telegram (в чат с ботом и/или выбранному другу) и нигде не хранится на сервере.</p>
         <p><strong>Ссылка вызова.</strong> В параметр <code>startapp</code> попадают только идентификатор и версия выпуска, сложность и числовое время — без фото и данных пользователя.</p>
         <p><strong>Лицензии и SDK.</strong> Используется локально размещённый <code>@mediapipe/tasks-vision@1.3.0</code> (<a href="../vendor/mediapipe-1.3.0/LICENSE" target="_blank" rel="noopener">LICENSE Apache 2.0</a> · <a href="../vendor/mediapipe-1.3.0/NOTICE" target="_blank" rel="noopener">NOTICE</a>). В соответствии со стандартной политикой SDK Google MediaPipe возможна стандартная техническая телеметрия SDK: <a href="https://developers.google.com/edge/mediapipe/solutions/privacy" target="_blank" rel="noopener">Уведомление Google</a>.</p>
       </div>
@@ -238,10 +239,15 @@
         </div>
 
         <div id="result-actions" class="action-stack">
+          <label id="share-photo-toggle" class="share-toggle" hidden>
+            <input type="checkbox" id="chk-share-photo" checked>
+            <span>Приложить стоп-кадр к вызову</span>
+          </label>
           <button type="button" id="btn-challenge" class="btn-primary">
             <svg class="icon" aria-hidden="true"><use href="#ic-share"/></svg>
             <span>Бросить вызов другу</span>
           </button>
+          <button type="button" id="btn-save-bot" class="btn-secondary" hidden>Сохранить карточку в чат с ботом</button>
           <p id="share-feedback" class="muted-note share-feedback" hidden role="status"></p>
           <button type="button" id="btn-retry-round" class="btn-primary" hidden>Начать заново</button>
           <div class="btn-pair">

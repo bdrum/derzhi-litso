@@ -1122,6 +1122,30 @@ button:disabled {
   text-align: center;
 }
 
+.share-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.84rem;
+  font-weight: 650;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.share-toggle input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--tg);
+  margin: 0;
+  cursor: pointer;
+}
+
 .result-footer-links {
   display: flex;
   justify-content: space-between;
