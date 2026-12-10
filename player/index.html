@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Держи лицо — не рассмейся за 60 секунд</title>
+  <title>Держи лицо — не улыбайся, пока идёт видео</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -26,7 +26,6 @@
 
       <header class="hero">
         <div class="mascot-ring" aria-hidden="true">
-          <span class="mascot-sticker">60 с</span>
           <svg width="60" height="60" viewBox="0 0 68 68" fill="none">
             <path d="M8 22V14a6 6 0 0 1 6-6h8m24 0h8a6 6 0 0 1 6 6v8m0 24v8a6 6 0 0 1-6 6h-8m-24 0h-8a6 6 0 0 1-6-6v-8" stroke="#2AABEE" stroke-width="2.8" stroke-linecap="round"/>
             <rect x="21" y="25" width="8.5" height="4.2" rx="2.1" fill="#F2F6FA"/>
@@ -35,7 +34,7 @@
           </svg>
         </div>
         <h1>Держи лицо</h1>
-        <p class="lead">Смотри выпуск 60 секунд и не улыбайся. Видео остаётся только в памяти телефона.</p>
+        <p class="lead">Продержись без улыбки, пока идёт видео. Камера работает только в памяти телефона.</p>
       </header>
 
       <div class="control-group" role="group" aria-label="Сложность">
@@ -68,7 +67,7 @@
       <div class="home-cta-dock">
         <button type="button" id="btn-play" class="btn-primary">
           <svg class="icon" aria-hidden="true"><use href="#ic-play"/></svg>
-          <span>Играть минуту</span>
+          <span>Играть</span>
         </button>
 
         <footer class="home-footer">
@@ -137,7 +136,7 @@
         <button type="button" id="btn-exit-play" class="btn-ghost btn-sm">Выйти</button>
         <div class="hud-center">
           <span id="hud-episode-title" class="hud-title"></span>
-          <span id="hud-timer" class="hud-timer" aria-live="off">60,0 с</span>
+          <span id="hud-timer" class="hud-timer" aria-live="off">—</span>
         </div>
         <button type="button" id="play-sound" class="btn-ghost btn-sm" aria-pressed="true">Звук</button>
       </header>

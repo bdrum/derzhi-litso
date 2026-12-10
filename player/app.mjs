@@ -638,8 +638,8 @@ export async function mount({
   // Load Telegram WebApp SDK (only inside Telegram host), config & catalog in parallel.
   const [, cfgRes, catRes] = await Promise.all([
     ensureTelegramWebApp(window),
-    fetch(new URL("../config/mvp.json", import.meta.url)),
-    fetch(new URL("./catalog.json", import.meta.url)),
+    fetch(new URL("../config/mvp.json", import.meta.url), { cache: "no-store" }),
+    fetch(new URL("./catalog.json", import.meta.url), { cache: "no-store" }),
   ]);
   notifyTelegramReady(window);
   if (!cfgRes.ok || !catRes.ok) {
@@ -1055,13 +1055,12 @@ export async function mount({
           ? "Победа!"
           : "Улыбка поймана";
 
-    const winDuration = st.durationMs ?? currentEpisode?.durationMs ?? 60000;
     el("result-headline").textContent = isAborted
       ? "Попытка прервана"
       : isDemo
         ? currentEpisode?.title ?? "Демо завершено"
         : isWin
-          ? (winDuration === 60000 ? "Ты продержался всю минуту!" : "Ты продержался до конца выпуска!")
+          ? "Ты продержался до конца видео!"
           : "Судья зафиксировал улыбку";
 
     el("result-score").textContent = isAborted || isDemo ? "—" : formatTenths(st.scoreTenths);
@@ -1145,7 +1144,7 @@ export async function mount({
     syncSoundButtons();
 
     el("hud-episode-title").textContent = ref.title ?? ref.id;
-    el("hud-timer").textContent = "60,0 с";
+    el("hud-timer").textContent = "—";
     const hudProgress = el("hud-progress");
     if (hudProgress) hudProgress.style.width = "0%";
     el("prepare-panel").hidden = false;
@@ -1173,7 +1172,7 @@ export async function mount({
 
     try {
       const epUrl = new URL(`./${episodePath(ref.id, ref.version)}`, import.meta.url);
-      const res = await fetch(epUrl, { signal });
+      const res = await fetch(epUrl, { signal, cache: "no-store" });
       if (!res.ok) throw new Error(`episode_fetch_${res.status}`);
       const episode = compileEpisode(await res.json());
       if (myToken !== prepareToken || signal.aborted) return;
