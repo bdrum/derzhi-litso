@@ -54,7 +54,7 @@ function validatePayload(obj) {
   if (obj.m !== "easy" && obj.m !== "poker") {
     throw new Error(`Invalid challenge mode: ${obj.m}`);
   }
-  if (!Number.isInteger(obj.s) || obj.s < 0 || obj.s > 600) {
+  if (!Number.isInteger(obj.s) || obj.s < 0 || obj.s > 6000) {
     throw new Error(`Invalid challenge scoreTenths: ${obj.s}`);
   }
   return { v: 1, e: obj.e, ver: obj.ver, m: obj.m, s: obj.s };

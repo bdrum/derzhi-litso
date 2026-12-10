@@ -11,8 +11,9 @@ import { isUsableQuality } from "./framing.mjs";
 
 const COUNTDOWN_MS = 3000;
 
-export function createRound(cfg) {
-  const clock = new RoundClock();
+export function createRound(cfg, { durationMs = EPISODE_DURATION_MS } = {}) {
+  const clock = new RoundClock(durationMs);
+  const winTenths = Math.round(durationMs / 100);
 
   let phase = "prepare";
   let activeMs = 0;
@@ -68,13 +69,13 @@ export function createRound(cfg) {
     const maxUnverified = lastValidFrameActiveMs + activeGapMs;
     const raw = clock.time(nowMs);
     if (raw > maxUnverified) {
-      const clamped = Math.min(EPISODE_DURATION_MS - 1, maxUnverified);
+      const clamped = Math.min(durationMs - 1, maxUnverified);
       clock.pause(nowMs);
       clock.accumulated = clamped;
       activeMs = clamped;
       frameClamped = true;
     } else {
-      activeMs = Math.min(EPISODE_DURATION_MS - 1, raw);
+      activeMs = Math.min(durationMs - 1, raw);
     }
 
     if (activeMs > 0 && !started) {
@@ -122,7 +123,7 @@ export function createRound(cfg) {
             // [RND-01 #14, PR #36 review] Preserve the unverified/59_999ms cap on media_wait
             // so pausing for media right at 59.9s never promotes clock.accumulated to 60_000ms.
             const clamped = Math.min(
-              EPISODE_DURATION_MS - 1,
+              durationMs - 1,
               lastValidFrameActiveMs + activeGapMs,
               clock.time(nowMs),
             );
@@ -195,7 +196,7 @@ export function createRound(cfg) {
         } else if (phase === "review") {
           if (!mediaWaiting) {
             activeMs = clock.time(nowMs);
-            if (activeMs >= EPISODE_DURATION_MS) {
+            if (activeMs >= durationMs) {
               clock.pause(nowMs);
               phase = "result";
             }
@@ -203,7 +204,7 @@ export function createRound(cfg) {
         } else if (phase === "demo") {
           if (!mediaWaiting) {
             activeMs = clock.time(nowMs);
-            if (activeMs >= EPISODE_DURATION_MS) {
+            if (activeMs >= durationMs) {
               clock.pause(nowMs);
               phase = "result";
               reason = "demo_complete";
@@ -236,10 +237,10 @@ export function createRound(cfg) {
 
             // Win at 60_000 ms takes precedence; confirmed smile at/after 60_000 ms is ignored.
             // [RND-01 #14, PR #36 review] Never award a win while mediaWaiting === true.
-            if (activeMs >= EPISODE_DURATION_MS) {
+            if (activeMs >= durationMs) {
               clock.pause(nowMs);
               phase = "result";
-              scoreTenths = 600;
+              scoreTenths = winTenths;
               reason = "win";
               break;
             }
@@ -247,7 +248,7 @@ export function createRound(cfg) {
             if (event.confirmed === true) {
               clock.lose(nowMs);
               if (clock.scoreMs !== null) {
-                scoreTenths = Math.min(599, Math.floor(clock.scoreMs / 100));
+                scoreTenths = Math.min(winTenths - 1, Math.floor(clock.scoreMs / 100));
                 phase = "review";
                 reason = "smile";
               }
@@ -294,6 +295,7 @@ export function createRound(cfg) {
     return {
       phase,
       activeMs,
+      durationMs,
       scoreTenths,
       pauses,
       reason,

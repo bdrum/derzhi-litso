@@ -35,8 +35,16 @@ export function formatTenths(tenths) {
   return `${(tenths / 10).toFixed(1).replace(".", ",")} с`;
 }
 
-export function formatRemaining(activeMs) {
-  const left = Math.max(0, 60000 - activeMs);
+export function formatRemaining(activeMs, durationMs = 60000) {
+  const left = Math.max(0, durationMs - activeMs);
+  if (left >= 60000) {
+    const totalTenths = Math.round(left / 100);
+    const mins = Math.floor(totalTenths / 600);
+    const remTenths = totalTenths % 600;
+    const secs = Math.floor(remTenths / 10);
+    const tenths = remTenths % 10;
+    return `${mins}:${String(secs).padStart(2, "0")},${tenths}`;
+  }
   return `${(left / 1000).toFixed(1).replace(".", ",")} с`;
 }
 
@@ -256,7 +264,7 @@ export function createSessionController({
   onPhase = () => {},
   onUiUpdate = () => {},
 }) {
-  const round = createRound(cfg);
+  const round = createRound(cfg, { durationMs: episode?.durationMs ?? 60000 });
   const calibration = createCalibration(cfg);
   let judge = null;
 
@@ -860,11 +868,12 @@ export async function mount({
 
   function updatePlayUi(ui) {
     const st = ui.round;
+    const totalMs = st.durationMs ?? currentEpisode?.durationMs ?? 60000;
     appEl.dataset.phase = st.phase;
-    el("hud-timer").textContent = formatRemaining(st.activeMs);
+    el("hud-timer").textContent = formatRemaining(st.activeMs, totalMs);
     const hudProgress = el("hud-progress");
     if (hudProgress) {
-      const pct = Math.max(0, Math.min(100, (st.activeMs / 60000) * 100));
+      const pct = Math.max(0, Math.min(100, (st.activeMs / totalMs) * 100));
       hudProgress.style.width = `${pct.toFixed(2)}%`;
     }
 
@@ -1046,18 +1055,19 @@ export async function mount({
           ? "Победа!"
           : "Улыбка поймана";
 
+    const winDuration = st.durationMs ?? currentEpisode?.durationMs ?? 60000;
     el("result-headline").textContent = isAborted
       ? "Попытка прервана"
       : isDemo
         ? currentEpisode?.title ?? "Демо завершено"
         : isWin
-          ? "Ты продержался всю минуту!"
+          ? (winDuration === 60000 ? "Ты продержался всю минуту!" : "Ты продержался до конца выпуска!")
           : "Судья зафиксировал улыбку";
 
     el("result-score").textContent = isAborted || isDemo ? "—" : formatTenths(st.scoreTenths);
 
     const reasonMap = {
-      win: "60,0 с активного зачётного времени без срыва.",
+      win: `${formatTenths(st.scoreTenths)} активного зачётного времени без срыва.`,
       smile: `Счёт зафиксирован на ${formatTenths(st.scoreTenths)} в режиме «${modeLabel(selectedMode)}».`,
       max_pauses: "Превышен лимит технических пауз (3-й выход лица из рабочей зоны).",
       pause_timeout: "Лицо отсутствовало в рабочей зоне более 15 секунд.",
@@ -1169,6 +1179,7 @@ export async function mount({
       if (myToken !== prepareToken || signal.aborted) return;
       currentEpisode = episode;
       el("hud-episode-title").textContent = episode.title;
+      el("hud-timer").textContent = formatRemaining(0, episode.durationMs);
 
       const baseUrl = new URL(`./${episodeBaseDir(ref.id, ref.version)}/`, import.meta.url);
       const sessionController = createSessionController({

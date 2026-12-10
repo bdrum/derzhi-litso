@@ -6,6 +6,8 @@
  */
 
 export const EPISODE_DURATION_MS = 60000;
+export const MIN_EPISODE_DURATION_MS = 10000;
+export const MAX_EPISODE_DURATION_MS = 600000;
 export const VALID_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const VALID_MASKS = new Set(["cat", "glasses", "mustache"]);
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9 _.-]+$/;
@@ -147,6 +149,17 @@ export function compileEpisode(raw) {
     throw new Error("Episode must contain at least one scene");
   }
 
+  const expectedDurationMs = raw.durationMs === undefined ? EPISODE_DURATION_MS : raw.durationMs;
+  if (
+    !Number.isInteger(expectedDurationMs) ||
+    expectedDurationMs < MIN_EPISODE_DURATION_MS ||
+    expectedDurationMs > MAX_EPISODE_DURATION_MS
+  ) {
+    throw new Error(
+      `Episode durationMs must be an integer in [${MIN_EPISODE_DURATION_MS}, ${MAX_EPISODE_DURATION_MS}], got ${expectedDurationMs}`,
+    );
+  }
+
   let end = 0;
   const scenes = raw.scenes.map((scene, idx) => {
     const clean = validateScene(scene, idx);
@@ -155,21 +168,22 @@ export function compileEpisode(raw) {
     return { ...clean, startMs, endMs: end };
   });
 
-  if (end !== EPISODE_DURATION_MS) {
-    throw new Error(`Episode duration must equal ${EPISODE_DURATION_MS}ms, got ${end}ms`);
+  if (end !== expectedDurationMs) {
+    throw new Error(`Episode duration must equal ${expectedDurationMs}ms, got ${end}ms`);
   }
 
   return {
     id: raw.id,
     version: raw.version,
     title: raw.title,
-    durationMs: EPISODE_DURATION_MS,
+    durationMs: expectedDurationMs,
     scenes,
   };
 }
 
 export function sceneAt(episode, ms) {
-  if (!Number.isFinite(ms) || ms < 0 || ms >= EPISODE_DURATION_MS) return null;
+  const limit = episode?.durationMs ?? EPISODE_DURATION_MS;
+  if (!Number.isFinite(ms) || ms < 0 || ms >= limit) return null;
   for (const scene of episode.scenes) {
     if (ms >= scene.startMs && ms < scene.endMs) return scene;
   }
@@ -195,9 +209,13 @@ export class RoundClock {
   since = null;
   scoreMs = null;
 
+  constructor(durationMs = EPISODE_DURATION_MS) {
+    this.durationMs = durationMs;
+  }
+
   time(now) {
     return Math.min(
-      EPISODE_DURATION_MS,
+      this.durationMs,
       this.accumulated + (this.since === null ? 0 : Math.max(0, now - this.since)),
     );
   }
@@ -213,7 +231,7 @@ export class RoundClock {
 
   lose(now) {
     const t = this.time(now);
-    if (this.since !== null && t < EPISODE_DURATION_MS && this.scoreMs === null) {
+    if (this.since !== null && t < this.durationMs && this.scoreMs === null) {
       this.scoreMs = t;
     }
   }

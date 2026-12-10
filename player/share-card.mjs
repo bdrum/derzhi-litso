@@ -184,10 +184,10 @@ export function renderShareCard({
     ctx.font = '900 58px "SF Mono", ui-monospace, Menlo, monospace';
     ctx.fillStyle = isWin ? "#32d583" : "#68c9fa";
     ctx.textAlign = "center";
-    ctx.fillText(isWin ? "60,0" : scoreText, W / 2, photoY + photoH / 2 - 14);
+    ctx.fillText(scoreText.replace(" с", ""), W / 2, photoY + photoH / 2 - 14);
     ctx.font = '700 24px "SF Pro Display", Inter, -apple-system, Roboto, sans-serif';
     ctx.fillStyle = "#8e9cab";
-    ctx.fillText(isWin ? "Ни одной улыбки за минуту!" : "Держи лицо", W / 2, photoY + photoH / 2 + 126);
+    ctx.fillText(isWin ? "Ни одной улыбки до финала!" : "Держи лицо", W / 2, photoY + photoH / 2 + 126);
     ctx.restore();
   }
 
