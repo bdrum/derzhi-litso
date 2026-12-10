@@ -869,12 +869,15 @@ export async function mount({
   function updatePlayUi(ui) {
     const st = ui.round;
     const totalMs = st.durationMs ?? currentEpisode?.durationMs ?? 60000;
-    appEl.dataset.phase = st.phase;
-    el("hud-timer").textContent = formatRemaining(st.activeMs, totalMs);
+    if (appEl.dataset.phase !== st.phase) appEl.dataset.phase = st.phase;
+    const timerEl = el("hud-timer");
+    const nextTimerText = formatRemaining(st.activeMs, totalMs);
+    if (timerEl.textContent !== nextTimerText) timerEl.textContent = nextTimerText;
     const hudProgress = el("hud-progress");
     if (hudProgress) {
       const pct = Math.max(0, Math.min(100, (st.activeMs / totalMs) * 100));
-      hudProgress.style.width = `${pct.toFixed(2)}%`;
+      const nextWidth = `${pct.toFixed(1)}%`;
+      if (hudProgress.style.width !== nextWidth) hudProgress.style.width = nextWidth;
     }
 
     const mirrorWrap = el("mirror-wrap");

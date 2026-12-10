@@ -7,14 +7,17 @@
  * into recoverable UI states instead of scored losses.
  */
 
-const DEFAULT_SYNC_THRESHOLD_S = 0.35;
+const DEFAULT_SYNC_THRESHOLD_S = 0.75;
+const MIN_DRIFT_SEEK_INTERVAL_MS = 1500;
 
 export function applySound(element, enabled, forceMute) {
   if (!element) return;
   const silent = Boolean(forceMute || !enabled);
-  element.defaultMuted = silent;
-  element.muted = silent;
-  element.volume = silent ? 0 : 1;
+  const targetVol = silent ? 0 : 1;
+  // Avoid redundant CoreMedia/AVPlayer audio-property writes on every rAF tick (iOS WKWebView).
+  if (element.defaultMuted !== silent) element.defaultMuted = silent;
+  if (element.muted !== silent) element.muted = silent;
+  if (element.volume !== targetVol) element.volume = targetVol;
 }
 
 function defaultElementFactory(tag) {
@@ -98,6 +101,9 @@ export async function prepareMedia(
   let needsSeek = true;
   let currentVideo = null;
   let currentAudio = null;
+  const playPending = new WeakSet();
+  const lastSeekAt = new WeakMap();
+  const lastSeekTarget = new WeakMap();
   // [RND-02 #15, PR #36 review] Elements of the active scene that are currently stalled. Scoring
   // freezes while ANY of them waits and resumes only after ALL are ready again.
   const waitingEls = new Set();
@@ -161,7 +167,7 @@ export async function prepareMedia(
   }
 
   function safePlay(el) {
-    if (!el || disposed) return;
+    if (!el || disposed || playPending.has(el)) return;
     // [RND-02 #15, QA-03 #29] Always enforce mute/volume state immediately BEFORE calling play().
     applySound(el, !muted, forceMute);
     const handleBlocked = err => {
@@ -171,14 +177,22 @@ export async function prepareMedia(
     };
     try {
       const p = el.play?.();
-      if (p && typeof p.catch === "function") {
-        p.catch(err => {
-          if (err?.name === "NotAllowedError" || /autoplay/i.test(String(err?.message ?? ""))) {
-            handleBlocked(err);
-          }
-        });
+      if (p && typeof p.then === "function") {
+        playPending.add(el);
+        p.then(
+          () => {
+            playPending.delete(el);
+          },
+          err => {
+            playPending.delete(el);
+            if (err?.name === "NotAllowedError" || /autoplay/i.test(String(err?.message ?? ""))) {
+              handleBlocked(err);
+            }
+          },
+        );
       }
     } catch (err) {
+      playPending.delete(el);
       handleBlocked(err);
     }
   }
@@ -201,6 +215,7 @@ export async function prepareMedia(
         // [RND-02 #15, Spec v0.5 §5] Plays inline without stealing fullscreen; silent before load/play.
         video.playsInline = true;
         video.setAttribute?.("playsinline", "");
+        video.setAttribute?.("webkit-playsinline", "");
         video.preload = "auto";
         applySound(video, !muted, forceMute);
         const url = resolveAssetUrl(scene.src, baseURL);
@@ -244,18 +259,31 @@ export async function prepareMedia(
     const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null;
     const clampedSec = dur !== null ? Math.min(targetSec, Math.max(0, dur - 0.05)) : targetSec;
     const drift = Math.abs((el.currentTime ?? 0) - clampedSec);
-    if (forceSeek || drift > syncThresholdSec) {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const isSeeking = Boolean(el.seeking);
+
+    // Prevent iOS WKWebView/AVFoundation seek-storms: never re-seek while an async seek is already
+    // in progress, skip no-op 0->0 seeks on scene entry, and rate-limit drift corrections.
+    if (forceSeek) {
+      const alreadyHeadingThere = isSeeking && Math.abs((lastSeekTarget.get(el) ?? -1) - clampedSec) < 0.05;
+      if (drift >= 0.05 && !alreadyHeadingThere) {
+        el.currentTime = clampedSec;
+        lastSeekAt.set(el, now);
+        lastSeekTarget.set(el, clampedSec);
+      }
+    } else if (!isSeeking && drift > syncThresholdSec && now - (lastSeekAt.get(el) ?? -Infinity) >= MIN_DRIFT_SEEK_INTERVAL_MS) {
       el.currentTime = clampedSec;
+      lastSeekAt.set(el, now);
+      lastSeekTarget.set(el, clampedSec);
     }
+
     if (playing) {
       if (dur !== null && targetSec >= dur) {
-        el.pause?.();
+        if (!el.paused) el.pause?.();
       } else if (el.paused !== false) {
         safePlay(el);
-      } else {
-        applySound(el, !muted, forceMute);
       }
-    } else {
+    } else if (!el.paused) {
       el.pause?.();
     }
   }

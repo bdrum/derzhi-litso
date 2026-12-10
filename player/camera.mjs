@@ -36,21 +36,29 @@ export function extractSmileScores(result) {
 /**
  * [VIS-03 #12] Measure average frame luma on a tiny 32x24 offscreen RAM buffer
  * using Rec.709 weights: 0.2126*R + 0.7152*G + 0.0722*B.
+ * Throttled to at most once every 500 ms so iOS Metal/WebKit never suffers per-frame GPU->CPU readback stalls.
  */
-export function createLumaSampler() {
+export function createLumaSampler({ intervalMs = 500, nowFn = () => performance.now() } = {}) {
   let canvas = null;
   let ctx = null;
+  let lastSampleAt = -Infinity;
+  let lastLuma = 128;
   return video => {
     if (typeof document === "undefined" || !video || !video.videoWidth || !video.videoHeight) {
       return 128;
     }
+    const now = nowFn();
+    if (now - lastSampleAt < intervalMs) {
+      return lastLuma;
+    }
+    lastSampleAt = now;
     if (!canvas) {
       canvas = document.createElement("canvas");
       canvas.width = 32;
       canvas.height = 24;
       ctx = canvas.getContext("2d", { willReadFrequently: true });
     }
-    if (!ctx) return 128;
+    if (!ctx) return lastLuma;
     ctx.drawImage(video, 0, 0, 32, 24);
     const data = ctx.getImageData(0, 0, 32, 24).data;
     let sum = 0;
@@ -58,7 +66,8 @@ export function createLumaSampler() {
     for (let i = 0; i < data.length; i += 4) {
       sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
     }
-    return pixels > 0 ? sum / pixels : 0;
+    lastLuma = pixels > 0 ? sum / pixels : 0;
+    return lastLuma;
   };
 }
 
@@ -232,6 +241,7 @@ export async function openCamera({
   signal,
   measureLuma = createLumaSampler(),
   nowFn = () => performance.now(),
+  minFrameIntervalMs = 50,
 }) {
   const internalAbort = new AbortController();
   const combinedSignal = internalAbort.signal;
@@ -361,11 +371,20 @@ export async function openCamera({
       }
     };
 
+    let lastDetectStart = -Infinity;
+
     const step = async () => {
       pendingHandle = null;
       pendingKind = null;
       if (closed || !model) return;
       const startTime = nowFn();
+      // Cap FaceLandmarker inference to ~20 FPS (well above Spec >= 12 FPS) so 60/120 Hz iPhones
+      // keep main thread & GPU headroom free for smooth H.264 video playback.
+      if (minFrameIntervalMs > 0 && startTime - lastDetectStart < minFrameIntervalMs) {
+        scheduleNext();
+        return;
+      }
+      lastDetectStart = startTime;
       try {
         if (video.readyState >= 2 && (video.videoWidth ?? 1) > 0) {
           const result = model.detectForVideo(video, packetTime(startTime));
