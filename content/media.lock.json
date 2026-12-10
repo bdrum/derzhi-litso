@@ -64,6 +64,14 @@
       "bytes": 1009259,
       "durationMs": 20000,
       "hasAudio": true
+    },
+    {
+      "path": "episodes/sluhi-playzboys/v1/assets/video.mp4",
+      "kind": "video",
+      "sha256": "59de0e4fc4871a9ae18610d6858839abd1f367a47af8cbcb1c73b09d0cf20e1c",
+      "bytes": 1055378,
+      "durationMs": 60000,
+      "hasAudio": true
     }
   ]
 }

@@ -1,0 +1,15 @@
+{
+  "id": "sluhi-playzboys",
+  "version": 1,
+  "title": "Слухи (Playzboys)",
+  "scenes": [
+    {
+      "type": "video",
+      "durationMs": 60000,
+      "src": "assets/video.mp4",
+      "captions": [
+        { "startMs": 0, "endMs": 4500, "text": "Слухи (Playzboys) — держи серьёзное лицо!" }
+      ]
+    }
+  ]
+}

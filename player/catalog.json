@@ -3,9 +3,10 @@
     {
       "id": "start",
       "title": "Стартовый набор",
-      "description": "Смешной минутный микс — попробуй удержать серьёзное лицо.",
+      "description": "Смешные минутные выпуски — попробуй удержать серьёзное лицо.",
       "access": "free",
       "episodes": [
+        { "id": "sluhi-playzboys", "version": 1, "title": "Слухи (Playzboys)" },
         { "id": "mix-1", "version": 1, "title": "Микс #1" }
       ]
     }
