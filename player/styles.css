@@ -683,6 +683,11 @@ button:disabled {
   overflow: hidden;
 }
 
+.episode-stage[data-scene-type="video"] {
+  padding: 8px;
+  background: #0b0e13;
+}
+
 .stage-card {
   width: 100%;
   display: flex;
@@ -705,12 +710,19 @@ button:disabled {
   justify-content: center;
 }
 
-.media-host img,
-.media-host video {
+.media-host img {
   width: 100%;
-  max-height: 250px;
+  max-height: 280px;
   object-fit: contain;
   border-radius: 12px;
+  background: #000;
+}
+
+.media-host video {
+  width: 100%;
+  max-height: min(56dvh, 460px);
+  object-fit: contain;
+  border-radius: 14px;
   background: #000;
 }
 

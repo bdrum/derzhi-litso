@@ -42,6 +42,12 @@
       "author": "Project synthetic placeholder (ffmpeg lavfi)",
       "license_or_basis": "Project-owned synthetic test asset (CC0-1.0)",
       "version": 1
+    },
+    {
+      "path": "episodes/mix-1/v1/assets/mix.mp4",
+      "author": "Owner pilot compilation",
+      "license_or_basis": "Owner-provided pilot test video",
+      "version": 1
     }
   ]
 }

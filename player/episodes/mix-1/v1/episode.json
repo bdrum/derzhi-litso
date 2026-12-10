@@ -1,0 +1,24 @@
+{
+  "id": "mix-1",
+  "version": 1,
+  "title": "Микс #1",
+  "scenes": [
+    {
+      "type": "video",
+      "durationMs": 52800,
+      "src": "assets/mix.mp4",
+      "captions": [
+        { "startMs": 0, "endMs": 4500, "text": "Микс #1 — держи серьёзное лицо!" }
+      ]
+    },
+    {
+      "type": "camera",
+      "durationMs": 7200,
+      "mask": "mustache",
+      "badge": "Финальные 7 секунд!",
+      "captions": [
+        { "startMs": 0, "endMs": 7200, "text": "Финал! Не улыбнись, глядя на себя!" }
+      ]
+    }
+  ]
+}

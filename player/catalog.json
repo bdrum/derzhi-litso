@@ -3,14 +3,16 @@
     {
       "id": "start",
       "title": "Стартовый набор",
-      "description": "Три технических выпуска по 60 секунд со всеми типами сцен и масок.",
+      "description": "Смешной минутный микс — попробуй удержать серьёзное лицо.",
       "access": "free",
       "episodes": [
-        { "id": "continuous-reel", "version": 1, "title": "Минутный ролик" },
-        { "id": "cat-interview", "version": 1, "title": "Интервью с котом" },
-        { "id": "poker-call", "version": 1, "title": "Звонок в покерфейс" }
+        { "id": "mix-1", "version": 1, "title": "Микс #1" }
       ]
     }
   ],
-  "archivedEpisodes": []
+  "archivedEpisodes": [
+    { "id": "continuous-reel", "version": 1 },
+    { "id": "cat-interview", "version": 1 },
+    { "id": "poker-call", "version": 1 }
+  ]
 }

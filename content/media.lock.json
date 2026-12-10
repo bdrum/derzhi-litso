@@ -42,6 +42,14 @@
       "hasAudio": true
     },
     {
+      "path": "episodes/mix-1/v1/assets/mix.mp4",
+      "kind": "video",
+      "sha256": "b8565b6b389892b07b3fb59bb4709fb59bebd62e2563e4ea9ff2a1cbca9e6dbb",
+      "bytes": 5928433,
+      "durationMs": 52914,
+      "hasAudio": true
+    },
+    {
       "path": "episodes/poker-call/v1/assets/card.webp",
       "kind": "image",
       "sha256": "c65afc71ddc977cffc1efa45c39a211c745fb5573fe8357bd03faec95c6c7c55",
