@@ -8,7 +8,7 @@
  * the exact same logic.
  */
 
-import { compileEpisode, sceneAt, captionAt } from "./timeline.mjs";
+import { compileEpisode, isUgcId, sceneAt, captionAt } from "./timeline.mjs";
 import { episodeBaseDir, episodePath, keyOf, nextFresh, parseCatalog, resolveEpisode } from "./catalog.mjs";
 import { frameQuality, fpsPolicy } from "./framing.mjs";
 import { createCalibration, createSmileJudge } from "./judge.mjs";
@@ -16,7 +16,7 @@ import { openCamera, preloadMediaPipeAssets } from "./camera.mjs";
 import { createRound } from "./round.mjs";
 import { applySound, prepareMedia } from "./media.mjs";
 import { createPassPhoneDuel, openProgress } from "./storage.mjs";
-import { challengeURL, decodeChallenge, encodeChallenge, readStartParam } from "./challenge.mjs";
+import { challengeURL, decodeChallenge, encodeChallenge, parseStart, readStartParam } from "./challenge.mjs";
 import { drawMask, maskPose, smoothMaskPose } from "./masks.mjs";
 import { RamSnapshot } from "./snapshot.mjs";
 import {
@@ -26,6 +26,8 @@ import {
   sharePreparedMessage,
   submitPhotoShare,
 } from "./share-card.mjs";
+import { allowResultFallback, events, loadPack, publishOnce, request, sendBlind } from "./ugc.mjs";
+import { listPacks } from "./ugc-ui.mjs";
 
 const TELEGRAM_WEB_ORIGIN = "https://web.telegram.org";
 const ARROW_GLYPHS = { left: "←", right: "→", up: "↑", down: "↓" };
@@ -123,14 +125,15 @@ export function createMatchContext() {
   }
 
   function startDuel(mode, firstPlayer, pack, shown) {
+    // [UI-04 #97] Preserve exact UGC episode ref for same-phone handoff instead of static pack nextFresh.
     const duel = createPassPhoneDuel(mode, firstPlayer);
-    const next = duel.pickNextEpisode(pack, shown);
-    if (next.kind === "fresh") {
-      state = { kind: "duel", duel, awaitingReplayPick: false };
-      return { action: "prepare", ref: next.ref, mode };
-    }
-    state = { kind: "duel", duel, awaitingReplayPick: true };
-    return { action: "pick_replay", mode, packId: pack.id };
+    const next = isUgcId(firstPlayer.ref?.id)
+      ? { kind: "fresh", ref: firstPlayer.ref }
+      : duel.pickNextEpisode(pack, shown);
+    state = { kind: "duel", duel, awaitingReplayPick: next.kind !== "fresh" };
+    return next.kind === "fresh"
+      ? { action: "prepare", ref: next.ref, mode }
+      : { action: "pick_replay", mode, packId: pack.id };
   }
 
   function selectEpisodeFromCatalog(ref, defaultMode) {
@@ -149,7 +152,8 @@ export function createMatchContext() {
     }
     let outcome = null;
     if (!isAborted && !isDemo) {
-      if (state.kind === "challenge") {
+      // [PLAY-05 #91] Compare friend score only when invitation carries a numeric target score.
+      if (state.kind === "challenge" && Number.isInteger(state.invitation?.score)) {
         outcome = {
           kind: "challenge",
           friendScore: state.invitation.score,
@@ -178,7 +182,7 @@ export function createMatchContext() {
 }
 
 /**
- * [UX-02 #21] Resolve initial landing screen without ever opening the camera.
+ * [UX-02 #21, PLAY-03 #89] Resolve initial landing screen without ever opening the camera.
  */
 export function openEntry({ webApp, search = "", catalog, progress }) {
   webApp?.ready?.();
@@ -186,9 +190,11 @@ export function openEntry({ webApp, search = "", catalog, progress }) {
   const token = readStartParam(webApp, search);
   if (!token) return { screen: "home" };
   try {
-    const c = decodeChallenge(token);
+    const c = parseStart(token);
+    if (c.screen === "ugc") return c;
     const target = resolveEpisode(catalog, c.e, c.ver);
-    return target.status === "available"
+    const maxTenths = Math.floor(((target.durationMs ?? 60000) + 50) / 100);
+    return target.status === "available" && c.s <= maxTenths
       ? { screen: "invitation", target, mode: c.m, score: c.s, progress }
       : { screen: "unavailable" };
   } catch {
@@ -261,11 +267,14 @@ export function createSessionController({
   camera = null,
   video = null,
   maskCanvas = null,
+  makeEvents = undefined,
   onPhase = () => {},
   onUiUpdate = () => {},
 }) {
   const round = createRound(cfg, { durationMs: episode?.durationMs ?? 60000 });
   const calibration = createCalibration(cfg);
+  // [PLAY-07 #93] Bind optional UGC play/finish telemetry once per attemptId.
+  const eventsForRound = makeEvents?.(attemptId);
   let judge = null;
 
   let activeCamera = camera;
@@ -305,6 +314,8 @@ export function createSessionController({
       if (video && maskCanvas) {
         snapshot.capture(video, maskCanvas);
       }
+      // [PLAY-07 #93] Emit finish immediately upon bust lock so closing during review never drops the attempt.
+      eventsForRound?.finish(st);
       activeMedia?.play?.();
     } else if (st.phase === "result") {
       if (st.reason === "win" && video && maskCanvas) {
@@ -315,6 +326,8 @@ export function createSessionController({
       activeCamera = null;
       if (!finishedRecorded && st.reason !== "demo_complete") {
         finishedRecorded = true;
+        // [PLAY-07 #93] Emit single allowlisted UGC finish event on terminal scored outcome.
+        eventsForRound?.finish(st);
         progress?.finish?.(attemptId, {
           scoreTenths: st.scoreTenths,
           reason: st.reason,
@@ -414,8 +427,9 @@ export function createSessionController({
         { type: "frame", quality: quality.state, confirmed, gapMs: activeGapMs },
         nowMs,
       );
-      notifyPhaseIfChanged();
+      // [PLAY-07 #93] Emit play before any terminal phase transition can emit finish.
       recordStartIfNeeded();
+      notifyPhaseIfChanged();
       onUiUpdate(snapshotState(frame));
       return;
     }
@@ -425,8 +439,11 @@ export function createSessionController({
 
   function recordStartIfNeeded() {
     const st = round.state;
-    if (!startedRecorded && st.started && st.activeMs > 0) {
+    if (st.mediaWaiting || st.activeMs <= 0) return;
+    if (st.phase === "demo") eventsForRound?.play();
+    if (!startedRecorded && st.started) {
       startedRecorded = true;
+      eventsForRound?.play();
       progress?.markStarted?.(attemptId, ref, st.activeMs);
     }
   }
@@ -446,8 +463,8 @@ export function createSessionController({
     maybeStartCountdown(nowMs);
 
     round.dispatch({ type: "tick" }, nowMs);
-    notifyPhaseIfChanged();
     recordStartIfNeeded();
+    notifyPhaseIfChanged();
 
     const st = round.state;
     const t = st.activeMs;
@@ -628,6 +645,7 @@ export async function mount({
   const screens = {
     home: el("screen-home"),
     catalog: el("screen-catalog"),
+    loading: el("screen-loading"),
     invitation: el("screen-invitation"),
     unavailable: el("screen-unavailable"),
     privacy: el("screen-privacy"),
@@ -698,10 +716,42 @@ export async function mount({
     return catalog.packs.find(p => p.id === activePackId) ?? catalog.packs[0];
   }
 
+  // [UI-01 #94] Abortable private inventory loader and active-job refresh timer.
+  let myPacksAbort = null;
+  let myPacksTimer = null;
+  let myPacksData = null;
+  let navEpoch = 0;
+
+  function clearMyPacks() {
+    myPacksData = null;
+    const btnMine = el("btn-mine");
+    const mySection = el("my-packs");
+    const myList = el("my-list");
+    if (myList) myList.replaceChildren();
+    if (btnMine) {
+      btnMine.hidden = true;
+      btnMine.setAttribute("aria-expanded", "false");
+    }
+    if (mySection) mySection.hidden = true;
+  }
+
+  function stopMyPacksRefresh() {
+    myPacksAbort?.abort();
+    myPacksAbort = null;
+    if (myPacksTimer !== null) {
+      clearTimeout(myPacksTimer);
+      myPacksTimer = null;
+    }
+  }
+
   function showScreen(name) {
+    navEpoch += 1;
     appEl.dataset.screen = name;
     for (const [key, section] of Object.entries(screens)) {
       if (section) section.hidden = key !== name;
+    }
+    if (name !== "catalog") {
+      stopMyPacksRefresh();
     }
     if (name !== "result") {
       activeSession?.snapshot?.clear?.();
@@ -800,10 +850,163 @@ export async function mount({
       duelBanner.hidden = !(match.state.kind === "duel" && match.state.awaitingReplayPick);
     }
     showScreen("catalog");
+    void refreshMyPacks();
+  }
+
+  // [UI-01 #94] Fetch /my-packs only when ugcApiUrl & Telegram initData are present; poll while jobs run.
+  async function refreshMyPacks() {
+    stopMyPacksRefresh();
+    const api = cfg.ugcApiUrl;
+    const initData = window.Telegram?.WebApp?.initData;
+    const btnMine = el("btn-mine");
+    const mySection = el("my-packs");
+    const myList = el("my-list");
+    if (!api || !initData || !btnMine || !mySection || !myList) {
+      clearMyPacks();
+      return;
+    }
+    myPacksAbort = new AbortController();
+    const { signal } = myPacksAbort;
+    try {
+      const data = await request(api, "/my-packs", initData, "GET", undefined, signal);
+      if (signal.aborted || appEl.dataset.screen !== "catalog" || window.Telegram?.WebApp?.initData !== initData) {
+        return;
+      }
+      myPacksData = data;
+      btnMine.hidden = false;
+      listPacks(myList, data, api);
+      const hasActive = data.packs.some(
+        x => x.status === "queued" || x.status === "processing" || x.job === "queued" || x.job === "processing",
+      );
+      if (hasActive) {
+        myPacksTimer = setTimeout(() => {
+          if (appEl.dataset.screen === "catalog") void refreshMyPacks();
+        }, 4000);
+      }
+    } catch (err) {
+      // [UI-01 #94] Clear cached private inventory and DOM cards immediately upon 401 session loss.
+      if (err?.status === 401) {
+        clearMyPacks();
+      }
+      // Errors on /my-packs never block the static catalog.
+    }
+  }
+
+  // [PLAY-05 #91] Abortable UGC entry loader and invitation view (blind, score, own, give).
+  let entryRequest = null;
+
+  // [UI-02 #95] Sync .ugc-report visibility and reset button state when target changes.
+  function syncReportButtons(screenEl, target) {
+    const canReport = Boolean(
+      target && isUgcId(target.id) && !target.owner && window.Telegram?.WebApp?.initData,
+    );
+    for (const btn of screenEl?.querySelectorAll?.(".ugc-report") ?? []) {
+      btn.hidden = !canReport;
+      btn.disabled = false;
+      btn.textContent = "Пожаловаться";
+    }
+  }
+
+  // [UI-03 #96] Reset owner give-button and status feedback across invitation switches.
+  function showGive(entry) {
+    const btn = el("btn-give");
+    const status = el("give-status");
+    if (btn) {
+      btn.hidden = entry?.kind !== "give";
+      btn.disabled = false;
+    }
+    if (status) {
+      status.hidden = true;
+      status.textContent = "";
+    }
+  }
+
+  function renderPackInvite(entry) {
+    const selector = el("invite-mode");
+    if (selector) {
+      selector.hidden = entry.kind !== "blind" && entry.kind !== "own";
+      selector.value = entry.mode === "poker" ? "poker" : "easy";
+    }
+    el("btn-accept-invite").hidden = entry.kind === "give";
+    showGive(entry);
+    el("invite-title").textContent = entry.target.title;
+    el("invite-meta").textContent =
+      formatRemaining(0, entry.durationMs) +
+      (entry.kind === "score" ? ` · ${modeLabel(entry.mode)} · ${formatTenths(entry.score)}` : "");
+    syncReportButtons(screens.invitation, entry.target);
+    showScreen("invitation");
+  }
+
+  async function openPackEntry(entry) {
+    entryRequest?.abort();
+    const retry = el("btn-ugc-retry");
+    if (retry) {
+      retry.hidden = true;
+      retry.onclick = null;
+    }
+    // [PLAY-05 #91] Show visible loading screen with catalog navigation and bounded timeout.
+    showScreen("loading");
+    const startEpoch = navEpoch;
+    const req = new AbortController();
+    entryRequest = req;
+    const { signal } = req;
+    let timedOut = false;
+    const timeoutMs = Number.isFinite(cfg.ugcEntryTimeoutMs) ? cfg.ugcEntryTimeoutMs : 10000;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      req.abort();
+    }, timeoutMs);
+    try {
+      const api = cfg.ugcApiUrl;
+      const data = window.Telegram?.WebApp?.initData;
+      const own = ["own", "give"].includes(entry.kind);
+      const item = own
+        ? (await request(api, "/my-packs", data, "GET", undefined, signal)).packs.find(
+            x => x.id === entry.id && x.status === "ready",
+          )
+        : entry;
+      if (!item) throw new Error("not_found");
+      const { episode, buildId } = await loadPack(api, item, signal);
+      if (signal.aborted || navEpoch !== startEpoch) return;
+      const target = {
+        ...item,
+        id: entry.id,
+        version: 1,
+        owner: own,
+        published: own ? item.published : true,
+        buildId,
+        title: episode.title,
+      };
+      renderInvitation({ ...entry, screen: "invitation", target, durationMs: episode.durationMs });
+    } catch (err) {
+      if ((signal.aborted && !timedOut) || navEpoch !== startEpoch) return;
+      const transient = timedOut || err instanceof TypeError || err?.status >= 500;
+      const heading = el("screen-unavailable")?.querySelector("h2");
+      if (heading) {
+        heading.textContent = transient ? "Не удалось загрузить. Попробуй ещё раз" : "Подборка недоступна";
+      }
+      if (retry) {
+        retry.hidden = !transient;
+        if (transient) retry.onclick = () => void openPackEntry(entry);
+      }
+      showScreen("unavailable");
+    } finally {
+      clearTimeout(timeoutId);
+      if (entryRequest === req) entryRequest = null;
+    }
   }
 
   function renderInvitation(entry) {
     match.startChallenge(entry);
+    if (isUgcId(entry.target?.id)) {
+      renderPackInvite(entry);
+      return;
+    }
+    const selector = el("invite-mode");
+    if (selector) selector.hidden = true;
+    el("btn-accept-invite").hidden = false;
+    showGive(null);
+    syncReportButtons(screens.invitation, null);
     el("invite-title").textContent = `Сможешь продержаться дольше ${formatTenths(entry.score)}?`;
     el("invite-meta").textContent =
       `Выпуск: ${entry.target.id} (v${entry.target.version}) · Режим: ${modeLabel(entry.mode)} · Результат друга: ${formatTenths(entry.score)}`;
@@ -812,6 +1015,8 @@ export async function mount({
 
   function teardownSession() {
     prepareToken += 1;
+    entryRequest?.abort();
+    entryRequest = null;
     cancelPendingCamera();
     prepareAbort?.abort();
     prepareAbort = null;
@@ -1124,16 +1329,52 @@ export async function mount({
       saveBotBtn.disabled = false;
     }
 
+    const isUgcResult = Boolean(currentRef && isUgcId(currentRef.id));
+    labelChallenge(isUgcResult);
+    const ugcForward = el("btn-ugc-forward");
+    if (ugcForward) {
+      ugcForward.hidden = !(isUgcResult && !isAborted && !isDemo);
+      ugcForward.disabled = false;
+    }
+    const ugcCreate = el("btn-ugc-create");
+    if (ugcCreate) {
+      ugcCreate.hidden = !isUgcResult;
+    }
     el("btn-challenge").hidden = isAborted || isDemo;
     el("btn-challenge").disabled = false;
     el("btn-pass-phone").hidden = isAborted || isDemo;
     el("btn-next-episode").hidden = isAborted;
+    el("btn-next-episode").textContent = isUgcResult ? "Сыграть ещё раз" : "Новый выпуск";
     el("btn-retry-round").hidden = !isAborted;
     el("btn-flag-judge").hidden = isAborted || isDemo;
     el("btn-flag-judge").disabled = false;
     el("btn-flag-judge").textContent = "Судья ошибся";
+    syncReportButtons(screens.result, currentRef);
 
     showScreen("result");
+  }
+
+  // [PLAY-05 #91] Load either UGC episode (with one my-packs refresh on 404 preview expiry) or static catalog episode.
+  async function loadForPrepare(ref, signal) {
+    if (isUgcId(ref.id)) {
+      const api = cfg.ugcApiUrl;
+      try {
+        return await loadPack(api, ref, signal);
+      } catch (err) {
+        if (!ref.previewBaseUrl || err?.status !== 404) throw err;
+        const data = window.Telegram?.WebApp?.initData;
+        const fresh = (await request(api, "/my-packs", data, "GET", undefined, signal)).packs.find(
+          x => x.id === ref.id && x.buildId === ref.buildId && x.status === "ready",
+        );
+        if (!fresh) throw new Error("stale");
+        Object.assign(ref, fresh, { previewBaseUrl: fresh.previewBaseUrl });
+        return loadPack(api, ref, signal);
+      }
+    }
+    const baseUrl = new URL(`./${episodeBaseDir(ref.id, ref.version)}/`, import.meta.url);
+    const res = await fetch(new URL("episode.json", baseUrl), { signal, cache: "no-store" });
+    if (!res.ok) throw new Error(`episode_fetch_${res.status}`);
+    return { episode: compileEpisode(await res.json()), baseUrl };
   }
 
   async function openPrepare(ref, mode) {
@@ -1174,16 +1415,29 @@ export async function mount({
     onPhase?.("prepare", 0);
 
     try {
-      const epUrl = new URL(`./${episodePath(ref.id, ref.version)}`, import.meta.url);
-      const res = await fetch(epUrl, { signal, cache: "no-store" });
-      if (!res.ok) throw new Error(`episode_fetch_${res.status}`);
-      const episode = compileEpisode(await res.json());
+      const { episode, baseUrl } = await loadForPrepare(ref, signal);
       if (myToken !== prepareToken || signal.aborted) return;
       currentEpisode = episode;
       el("hud-episode-title").textContent = episode.title;
       el("hud-timer").textContent = formatRemaining(0, episode.durationMs);
 
-      const baseUrl = new URL(`./${episodeBaseDir(ref.id, ref.version)}/`, import.meta.url);
+      // [PLAY-07 #93] Wire idempotent UGC play/finish emitters (excluding owner, guest, and pass-phone duel).
+      const initData = window.Telegram?.WebApp?.initData;
+      const eligible = Boolean(initData && !ref.owner && match.state.kind !== "duel");
+      const makeEvents = isUgcId(ref.id)
+        ? attemptId =>
+            events(
+              (action, payload) =>
+                request(cfg.ugcApiUrl, `/packs/${ref.id}/${action}`, initData, "POST", payload, undefined, {
+                  keepalive: action === "finish",
+                }),
+              ref.buildId,
+              attemptId,
+              mode,
+              eligible,
+            )
+        : undefined;
+
       const sessionController = createSessionController({
         cfg,
         episode,
@@ -1192,6 +1446,7 @@ export async function mount({
         progress,
         video: mirrorVideo,
         maskCanvas,
+        makeEvents,
         onPhase: (phase, activeMs) => onPhase?.(phase, activeMs),
         onUiUpdate: updatePlayUi,
       });
@@ -1360,13 +1615,180 @@ export async function mount({
     });
   }
 
+  // [UI-01 #94] Toggle private UGC packs tab without breaking any active static duel.
+  el("btn-mine")?.addEventListener("click", () => {
+    const section = el("my-packs");
+    const btn = el("btn-mine");
+    if (!section || !btn) return;
+    const open = section.hidden;
+    section.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+  });
+
+  // [UI-03 #96] Unified blind challenge flow (confirm publish -> share-blind -> fallback copy).
+  async function offerBlind(x, { isStillCurrent = null } = {}) {
+    const webApp = window.Telegram?.WebApp;
+    const initAtStart = webApp?.initData;
+    const active = () =>
+      (!isStillCurrent || isStillCurrent()) && window.Telegram?.WebApp?.initData === initAtStart;
+    const post = (op, body) =>
+      request(cfg.ugcApiUrl, `/packs/${x.id}/${op}`, initAtStart, "POST", body);
+    const copy = async link => {
+      if (!active()) return "";
+      try {
+        await navigator.clipboard.writeText(link);
+        return "Ссылка скопирована";
+      } catch {
+        return link;
+      }
+    };
+    let feedback = "";
+    let link = null;
+    if (!initAtStart) {
+      if (!x.published) throw new Error("login_required");
+      await loadPack(cfg.ugcApiUrl, x);
+      link = challengeURL(cfg.miniAppUrl, x.id, window.location.href);
+    }
+    const result = await sendBlind(
+      x,
+      post,
+      msg => active() && window.confirm(msg),
+      id => (active() ? sharePreparedMessage(webApp, id) : Promise.resolve({ supported: true, sent: false, stale: true })),
+      async url => {
+        feedback = await copy(url);
+      },
+      link,
+      active,
+    );
+    if (!active() || result === "stale") return "";
+    return result === "sent" ? "Вызов отправлен" : feedback;
+  }
+
+  el("btn-give")?.addEventListener("click", async () => {
+    const inv = match.state.invitation;
+    if (inv?.kind !== "give") return;
+    const startEpoch = navEpoch;
+    const btn = el("btn-give");
+    const status = el("give-status");
+    btn.disabled = true;
+    try {
+      const text = await offerBlind(inv.target, {
+        isStillCurrent: () => navEpoch === startEpoch && match.state.invitation === inv,
+      });
+      if (navEpoch === startEpoch && match.state.invitation === inv) status.textContent = text;
+    } catch (err) {
+      if (navEpoch === startEpoch && match.state.invitation === inv) {
+        status.textContent =
+          err?.status === 409
+            ? "Сборка изменилась, сыграй ещё раз"
+            : "Не удалось отправить. Проверь доступ к набору.";
+      }
+    } finally {
+      if (navEpoch === startEpoch && match.state.invitation === inv) {
+        status.hidden = !status.textContent;
+        btn.disabled = false;
+      }
+    }
+  });
+
+  // [UI-02 #95] Owner actions (create/bot/play/rename/delete) and recipient report flow.
+  async function ownerAction(label, x) {
+    const tg = window.Telegram?.WebApp;
+    if (label === "Создать" || label === "Открыть бота") {
+      const link = "https://t.me/try_to_not_laugh_bot" + (label === "Создать" ? "?start=newpack" : "");
+      if (typeof tg?.openTelegramLink === "function") return tg.openTelegramLink(link);
+      return window.location.assign(link);
+    }
+    if (!tg?.initData || !x?.id) return;
+    const startEpoch = navEpoch;
+    const startInit = tg.initData;
+    const isStillCurrent = () =>
+      navEpoch === startEpoch &&
+      appEl.dataset.screen === "catalog" &&
+      window.Telegram?.WebApp?.initData === startInit;
+    const path = "/packs/" + x.id;
+    if (label === "Играть") {
+      match.startSolo();
+      return openPrepare({ ...x, version: 1, owner: true }, selectedMode);
+    }
+    if (label === "Вызов") {
+      const text = await offerBlind(x, { isStillCurrent });
+      if (!isStillCurrent()) return;
+      const fb = el("my-feedback");
+      if (fb && text) fb.textContent = text;
+      renderCatalog();
+      return;
+    }
+    if (label === "Переименовать") {
+      const title = window.prompt("Название набора", x.title)?.trim();
+      if (title) await request(cfg.ugcApiUrl, path, startInit, "PATCH", { title });
+    }
+    if (label === "Удалить" && window.confirm("Удалить набор и отключить ссылки?")) {
+      await request(cfg.ugcApiUrl, path, startInit, "DELETE");
+    }
+    if (label === "Пожаловаться") {
+      return request(cfg.ugcApiUrl, path + "/report", startInit, "POST", {});
+    }
+    if (isStillCurrent()) {
+      renderCatalog();
+    }
+  }
+
+  el("btn-new-pack")?.addEventListener("click", () => {
+    void ownerAction("Создать", null);
+  });
+
+  el("my-list")?.addEventListener("click", async ev => {
+    const btn = ev.target?.closest?.("button[data-action]");
+    if (!btn || btn.disabled) return;
+    const pack = myPacksData?.packs?.find(p => p.id === btn.dataset.id);
+    if (!pack) return;
+    const fb = el("my-feedback");
+    if (fb) fb.textContent = "";
+    btn.disabled = true;
+    try {
+      await ownerAction(btn.dataset.action, pack);
+    } catch (err) {
+      if (err?.status === 401) {
+        clearMyPacks();
+      } else if (fb) {
+        fb.textContent = "Не удалось выполнить действие. Попробуй снова.";
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  function reportTarget(screen, m, ref) {
+    return screen === "invitation" ? m.state.invitation?.target : ref;
+  }
+
+  for (const btn of document.querySelectorAll(".ugc-report")) {
+    btn.addEventListener("click", async () => {
+      const x = reportTarget(appEl.dataset.screen, match, currentRef);
+      if (!x || x.owner || !window.Telegram?.WebApp?.initData) return;
+      btn.disabled = true;
+      try {
+        await ownerAction("Пожаловаться", x);
+        btn.textContent = "Жалоба принята";
+      } catch {
+        btn.disabled = false;
+        btn.textContent = "Повторить жалобу";
+      }
+    });
+  }
+
   el("btn-accept-invite").addEventListener("click", () => {
     if (match.state.kind !== "challenge") return;
     const inv = match.state.invitation;
-    void openPrepare(
-      { id: inv.target.id, version: inv.target.version },
-      inv.mode,
-    );
+    const selector = el("invite-mode");
+    const chosen =
+      selector && !selector.hidden
+        ? selector.value === "poker"
+          ? "poker"
+          : "easy"
+        : inv.mode;
+    void openPrepare(inv.target, chosen);
   });
 
   el("btn-exit-play").addEventListener("click", () => {
@@ -1428,8 +1850,34 @@ export async function mount({
     feedback.hidden = false;
   }
 
+  // [UI-04 #97] Keep challenge icon intact while switching label for UGC vs static episodes.
+  function labelChallenge(ugc) {
+    const span = el("btn-challenge")?.querySelector?.("span");
+    if (span) span.textContent = ugc ? "Отправить результат другу" : "Бросить вызов другу";
+  }
+
+  function confirmHandoff(ref) {
+    return (
+      !isUgcId(ref?.id) ||
+      window.confirm("Второй игрок увидит тот же ролик. Передай телефон для новой калибровки.")
+    );
+  }
+
+  async function canSendResult() {
+    const ref = currentRef;
+    const session = activeSession;
+    if (!session || !ref) return false;
+    if (!isUgcId(ref.id) || ref.published) return true;
+    const post = (op, payload) =>
+      request(cfg.ugcApiUrl, `/packs/${ref.id}/${op}`, window.Telegram?.WebApp?.initData, "POST", payload);
+    const ok = await publishOnce(ref, post, message => window.confirm(message));
+    return ok && session === activeSession && ref === currentRef;
+  }
+
   async function runPhotoShare(shareMode, { fallbackLink = null, fallbackText = null } = {}) {
     if (!activeSession || !currentRef) return;
+    const ugc = isUgcId(currentRef.id);
+    const refAtStart = currentRef;
     const webApp = window.Telegram?.WebApp;
     const initData = webApp?.initData;
     const feedback = el("share-feedback");
@@ -1439,11 +1887,14 @@ export async function mount({
     const st = activeSession.controller.round.state;
     const score = st.scoreTenths ?? 0;
     const isWin = st.reason === "win";
-    const token = encodeChallenge(currentRef, selectedMode, score);
-    const episodeTitle = currentEpisode?.title ?? currentRef.title ?? currentRef.id;
+    const token = encodeChallenge(refAtStart, selectedMode, score);
+    const episodeTitle = currentEpisode?.title ?? refAtStart.title ?? refAtStart.id;
 
     if (!cfg.shareApiUrl || !initData) {
-      if (fallbackLink) await deliverLinkOnly(fallbackLink, fallbackText);
+      if (fallbackLink) {
+        if (ugc) await loadPack(cfg.ugcApiUrl, refAtStart);
+        await deliverLinkOnly(fallbackLink, fallbackText);
+      }
       return;
     }
 
@@ -1457,7 +1908,10 @@ export async function mount({
       const allowed = await ensureWriteAccess(webApp);
       if (!allowed) {
         feedback.textContent = "Нужно разрешение на сообщения от бота, чтобы отправлять карточки с фото.";
-        if (fallbackLink) await deliverLinkOnly(fallbackLink, fallbackText);
+        if (fallbackLink) {
+          if (ugc) await loadPack(cfg.ugcApiUrl, refAtStart);
+          await deliverLinkOnly(fallbackLink, fallbackText);
+        }
         return;
       }
 
@@ -1484,7 +1938,7 @@ export async function mount({
             "Открой чат @try_to_not_laugh_bot и нажми Start, чтобы бот мог отправлять карточки с фото.";
           return;
         }
-        if (fallbackLink) {
+        if (fallbackLink && allowResultFallback(ugc, res)) {
           await deliverLinkOnly(fallbackLink, fallbackText);
           return;
         }
@@ -1509,7 +1963,7 @@ export async function mount({
         feedback.dataset.shareStatus = "bot_photo";
       }
     } catch {
-      if (fallbackLink) {
+      if (fallbackLink && allowResultFallback(ugc, null)) {
         await deliverLinkOnly(fallbackLink, fallbackText);
       } else {
         feedback.textContent = "Ошибка сети при отправке карточки. Попробуй снова.";
@@ -1522,6 +1976,16 @@ export async function mount({
 
   el("btn-challenge").addEventListener("click", async () => {
     if (!activeSession || !currentRef) return;
+    const feedback = el("share-feedback");
+    try {
+      if (!(await canSendResult())) return;
+    } catch (err) {
+      feedback.textContent =
+        err?.status === 409 ? "Сборка изменилась, сыграй ещё раз" : "Не удалось опубликовать набор.";
+      feedback.hidden = false;
+      return;
+    }
+    const ugc = isUgcId(currentRef.id);
     const score = activeSession.controller.round.state.scoreTenths ?? 0;
     const token = encodeChallenge(currentRef, selectedMode, score);
     const link = challengeURL(cfg.miniAppUrl, token, window.location.href);
@@ -1537,15 +2001,64 @@ export async function mount({
       await runPhotoShare("challenge", { fallbackLink: link, fallbackText: shareText });
       return;
     }
+    if (ugc) {
+      try {
+        await loadPack(cfg.ugcApiUrl, currentRef);
+      } catch {
+        feedback.textContent = "Подборка недоступна для отправки.";
+        feedback.hidden = false;
+        return;
+      }
+    }
     await deliverLinkOnly(link, shareText);
   });
 
   el("btn-save-bot")?.addEventListener("click", async () => {
+    const feedback = el("share-feedback");
+    try {
+      if (!(await canSendResult())) return;
+    } catch (err) {
+      feedback.textContent =
+        err?.status === 409 ? "Сборка изменилась, сыграй ещё раз" : "Не удалось опубликовать набор.";
+      feedback.hidden = false;
+      return;
+    }
     await runPhotoShare("bot");
+  });
+
+  el("btn-ugc-forward")?.addEventListener("click", async () => {
+    if (!currentRef || !isUgcId(currentRef.id)) return;
+    const startEpoch = navEpoch;
+    const refAtStart = currentRef;
+    const btn = el("btn-ugc-forward");
+    const feedback = el("share-feedback");
+    btn.disabled = true;
+    try {
+      const text = await offerBlind(refAtStart, {
+        isStillCurrent: () => navEpoch === startEpoch && currentRef === refAtStart,
+      });
+      if (navEpoch === startEpoch && text) {
+        feedback.textContent = text;
+        feedback.hidden = false;
+      }
+    } catch (err) {
+      if (navEpoch === startEpoch) {
+        feedback.textContent =
+          err?.status === 409 ? "Сборка изменилась, сыграй ещё раз" : "Не удалось отправить вызов.";
+        feedback.hidden = false;
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  el("btn-ugc-create")?.addEventListener("click", () => {
+    void ownerAction("Создать", null);
   });
 
   el("btn-pass-phone").addEventListener("click", () => {
     if (!activeSession || !currentRef) return;
+    if (!confirmHandoff(currentRef)) return;
     const score = activeSession.controller.round.state.scoreTenths ?? 0;
     const pack = getActivePack();
     const step = match.startDuel(selectedMode, { ref: currentRef, scoreTenths: score }, pack, progress.shown);
@@ -1559,6 +2072,10 @@ export async function mount({
 
   el("btn-next-episode").addEventListener("click", () => {
     match.startSolo();
+    if (currentRef && isUgcId(currentRef.id)) {
+      void openPrepare(currentRef, selectedMode);
+      return;
+    }
     const pack = getActivePack();
     const next = nextFresh(pack, progress.shown);
     if (next.kind === "fresh") {
@@ -1630,9 +2147,13 @@ export async function mount({
     catalog,
     progress,
   });
-  if (entry.screen === "invitation") {
+  if (entry.screen === "ugc") {
+    void openPackEntry(entry);
+  } else if (entry.screen === "invitation") {
     renderInvitation(entry);
   } else if (entry.screen === "unavailable") {
+    const retry = el("btn-ugc-retry");
+    if (retry) retry.hidden = true;
     showScreen("unavailable");
   } else {
     renderHome();

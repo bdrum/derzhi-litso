@@ -9,6 +9,8 @@ export const EPISODE_DURATION_MS = 60000;
 export const MIN_EPISODE_DURATION_MS = 10000;
 export const MAX_EPISODE_DURATION_MS = 600000;
 export const VALID_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+// [PLAY-02 #88] Recognize canonical UGC pack identifiers (u- + 24 lowercase hex digits).
+export const isUgcId = id => typeof id === "string" && /^u-[a-f0-9]{24}$/.test(id);
 export const VALID_MASKS = new Set(["cat", "glasses", "mustache"]);
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9 _.-]+$/;
 
@@ -150,14 +152,22 @@ export function compileEpisode(raw) {
   }
 
   const expectedDurationMs = raw.durationMs === undefined ? EPISODE_DURATION_MS : raw.durationMs;
+  // [PLAY-02 #88] UGC episodes use 5..60s single video scene; static episodes retain 10..600s bounds.
+  const ugc = isUgcId(raw.id);
+  const lo = ugc ? 5000 : MIN_EPISODE_DURATION_MS;
+  const hi = ugc ? 60000 : MAX_EPISODE_DURATION_MS;
+  if (!Number.isInteger(expectedDurationMs) || expectedDurationMs < lo || expectedDurationMs > hi) {
+    throw new Error(`Invalid episode durationMs: expected integer in [${lo}, ${hi}], got ${expectedDurationMs}`);
+  }
   if (
-    !Number.isInteger(expectedDurationMs) ||
-    expectedDurationMs < MIN_EPISODE_DURATION_MS ||
-    expectedDurationMs > MAX_EPISODE_DURATION_MS
+    ugc &&
+    (raw.version !== 1 ||
+      raw.scenes.length !== 1 ||
+      raw.scenes[0]?.type !== "video" ||
+      raw.scenes[0].src !== "assets/video.mp4" ||
+      raw.durationMs === undefined)
   ) {
-    throw new Error(
-      `Episode durationMs must be an integer in [${MIN_EPISODE_DURATION_MS}, ${MAX_EPISODE_DURATION_MS}], got ${expectedDurationMs}`,
-    );
+    throw new Error("Invalid UGC layout");
   }
 
   let end = 0;

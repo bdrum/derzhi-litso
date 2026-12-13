@@ -240,15 +240,16 @@ export function sharePreparedMessage(webApp, preparedMessageId) {
   }
   return new Promise(resolve => {
     let done = false;
-    const finish = sent => {
+    const finish = payload => {
       if (done) return;
       done = true;
-      resolve({ supported: true, sent: Boolean(sent) });
+      resolve(payload);
     };
     try {
-      webApp.shareMessage(preparedMessageId, sent => finish(sent));
-    } catch {
-      finish(false);
+      webApp.shareMessage(preparedMessageId, sent => finish({ supported: true, sent: Boolean(sent) }));
+    } catch (err) {
+      // [UI-03 #96] Distinguish shareMessage launch failure from explicit user cancellation.
+      finish({ supported: true, sent: false, failed: true, error: err?.message ?? "share_error" });
     }
   });
 }

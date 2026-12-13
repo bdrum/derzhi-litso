@@ -6,7 +6,7 @@
  * Supports both configured Telegram `miniAppUrl` and local `fallbackHref` when `miniAppUrl === null`.
  */
 
-import { VALID_ID_RE } from "./timeline.mjs";
+import { VALID_ID_RE, isUgcId } from "./timeline.mjs";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{1,512}$/;
 const ALLOWED_KEYS = ["v", "e", "ver", "m", "s"];
@@ -90,6 +90,29 @@ export function decodeChallenge(token) {
 }
 
 /**
+ * [PLAY-03 #89] Parse direct UGC pack links, owner intents (own-/give-), and scored challenge tokens.
+ */
+export function parseStart(token) {
+  if (typeof token !== "string") {
+    throw new Error("Invalid startapp token format");
+  }
+  for (const [prefix, kind] of [
+    ["own-", "own"],
+    ["give-", "give"],
+    ["", "blind"],
+  ]) {
+    const id = token.slice(prefix.length);
+    if (token.startsWith(prefix) && isUgcId(id)) {
+      return { screen: "ugc", kind, id, mode: "easy" };
+    }
+  }
+  const c = decodeChallenge(token);
+  if (!isUgcId(c.e)) return c;
+  if (c.ver !== 1) throw new Error("ugc_version");
+  return { screen: "ugc", kind: "score", id: c.e, mode: c.m, score: c.s };
+}
+
+/**
  * [SOC-02 #18] Read start parameter with strict precedence:
  *   1. Telegram WebApp initDataUnsafe.start_param
  *   2. URL query ?tgWebAppStartParam=
@@ -118,7 +141,10 @@ export function readStartParam(webApp, search = "") {
  * same-origin URL from fallbackHref with dev/test query parameters stripped.
  */
 export function challengeURL(base, token, fallbackHref = "https://127.0.0.1:8000/player/") {
-  decodeChallenge(token);
+  // [PLAY-03 #89] Allow direct blind UGC pack IDs in public challengeURL while rejecting owner-only intents.
+  if (!isUgcId(token)) {
+    decodeChallenge(token);
+  }
   if (typeof base === "string" && base.trim().length > 0) {
     const url = new URL(base);
     url.searchParams.set("startapp", token);

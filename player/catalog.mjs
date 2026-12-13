@@ -27,6 +27,12 @@ function validateRef(ref, context) {
     if (!isNonEmptyString(ref.title)) throw new Error(`${context}: episode title must be non-empty`);
     clean.title = ref.title;
   }
+  if (ref.durationMs !== undefined) {
+    if (!Number.isInteger(ref.durationMs) || ref.durationMs <= 0) {
+      throw new Error(`${context}: episode durationMs must be a positive integer`);
+    }
+    clean.durationMs = ref.durationMs;
+  }
   return clean;
 }
 
@@ -128,8 +134,9 @@ export function resolveEpisode(catalog, id, version) {
     return { status: "unpublished" };
   }
   const refs = [...catalog.packs.flatMap(p => p.episodes), ...catalog.archivedEpisodes];
-  return refs.some(r => r.id === id && r.version === version)
-    ? { status: "available", id, version, path: episodePath(id, version) }
+  const match = refs.find(r => r.id === id && r.version === version);
+  return match
+    ? { status: "available", id, version, path: episodePath(id, version), durationMs: match.durationMs ?? 60000 }
     : { status: "unpublished" };
 }
 

@@ -39,7 +39,8 @@ function waitLoaded(el, eventNames, signal) {
     };
     const fail = () => {
       cleanup();
-      reject(new Error(`media_load_failed:${el.src || "unknown"}`));
+      // [PLAY-05 #91] Omit raw el.src so scoped preview URLs/tokens never appear in error strings.
+      reject(new Error("media_load_failed"));
     };
     const onAbort = () => {
       cleanup();

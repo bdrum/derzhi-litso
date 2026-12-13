@@ -577,6 +577,22 @@ button:disabled {
   border-color: var(--border-strong);
 }
 
+/* [UI-01 #94] Private UGC inventory cards, thumbnails, and keyboard focus outline */
+#my-list .pack-card h3 {
+  overflow-wrap: anywhere;
+}
+
+#my-list .pack-card img {
+  inline-size: min(96px, 30vw);
+  aspect-ratio: 9 / 16;
+  object-fit: cover;
+}
+
+#my-list button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
 .ep-tag {
   font-size: 0.73rem;
   padding: 4px 9px;

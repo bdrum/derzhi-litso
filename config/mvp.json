@@ -18,5 +18,6 @@
   "normalGapMs": 200,
   "slowGapMs": 350,
   "miniAppUrl": "https://t.me/try_to_not_laugh_bot/play",
-  "shareApiUrl": "https://ttnl.htfconnect.ru/api/share"
+  "shareApiUrl": "https://ttnl.htfconnect.ru/api/share",
+  "ugcApiUrl": "https://ttnl.htfconnect.ru/api/ugc"
 }

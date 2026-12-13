@@ -90,6 +90,13 @@
         Все свежие выпуски набора показаны — выбери выпуск для повтора или другой набор, дуэль сохранится.
       </div>
       <div id="catalog-list" class="stack"></div>
+      <!-- [UI-01 #94] Private UGC packs tab shown only after valid /my-packs response -->
+      <button id="btn-mine" type="button" class="btn-ghost" aria-controls="my-packs" aria-expanded="false" hidden>Мои наборы</button>
+      <section id="my-packs" hidden aria-label="Мои наборы">
+        <button id="btn-new-pack" type="button" class="btn-primary">+ Создать набор</button>
+        <p id="my-feedback" role="status"></p>
+        <div id="my-list" class="stack"></div>
+      </section>
     </section>
 
     <!-- [UX-02 #21] Challenge invitation screen (exact episode version & mode from startapp) -->
@@ -99,7 +106,28 @@
         <h2 id="invite-title">Прими вызов</h2>
         <p id="invite-meta" class="lead"></p>
         <p class="muted-note">Для честного зачёта понадобится фронтальная камера. Видео и оценки мимики обрабатываются только на твоём устройстве и никуда не отправляются.</p>
+        <!-- [PLAY-05 #91] Mode selector for blind & own UGC invitations -->
+        <select id="invite-mode" aria-label="Сложность" hidden>
+          <option value="easy">Смешок</option>
+          <option value="poker">Покерфейс</option>
+        </select>
         <button type="button" id="btn-accept-invite" class="btn-primary">Принять вызов</button>
+        <!-- [UI-03 #96] Owner blind-challenge confirmation button and status for give- links -->
+        <button id="btn-give" type="button" class="btn-primary" hidden>Отправить вызов</button>
+        <p id="give-status" role="status" hidden></p>
+        <!-- [UI-02 #95] Recipient report button on foreign UGC invitation -->
+        <button type="button" class="btn-ghost ugc-report" hidden>Пожаловаться</button>
+        <button type="button" class="btn-ghost" data-nav="home">На главную</button>
+      </div>
+    </section>
+
+    <!-- [PLAY-05 #91] Visible loading screen while UGC pack invitation resolves -->
+    <section id="screen-loading" class="screen" hidden aria-label="Загрузка подборки">
+      <div class="card invite-card stack">
+        <p class="eyebrow-chip">Подборка</p>
+        <h2>Загружаем подборку…</h2>
+        <p class="muted-note">Если загрузка затянулась, можно перейти к каталогу или на главную.</p>
+        <button type="button" class="btn-primary" data-nav="catalog">Открыть наборы</button>
         <button type="button" class="btn-ghost" data-nav="home">На главную</button>
       </div>
     </section>
@@ -111,6 +139,8 @@
         <h2>Эта версия выпуска снята с публикации</h2>
         <p class="lead">Сравнение времени по другому выпуску или другой версии не проводится, чтобы дуэль оставалась честной.</p>
         <button type="button" class="btn-primary" data-nav="catalog">Открыть наборы</button>
+        <!-- [PLAY-05 #91] Transient UGC load retry button -->
+        <button type="button" class="btn-ghost" id="btn-ugc-retry" hidden>Повторить загрузку</button>
         <button type="button" class="btn-ghost" data-nav="home">На главную</button>
       </div>
     </section>
@@ -126,6 +156,8 @@
         <p><strong>Обработка только в оперативной памяти.</strong> Кадры видео, точки лица, оценки мимики и единственный стоп-кадр на экране результата живут только в ОЗУ вкладки и не сохраняются на диск. При уходе с результата или сворачивании приложения буфер стоп-кадра немедленно очищается.</p>
         <p><strong>Отправка результата с фото (по желанию).</strong> Стоп-кадр никогда не отправляется сам по себе. Только если ты сам нажал отправку с фото, готовая карточка одноразово передаётся через наш сервер в Telegram (в чат с ботом и/или выбранному другу) и нигде не хранится на сервере.</p>
         <p><strong>Ссылка вызова.</strong> В параметр <code>startapp</code> попадают только идентификатор и версия выпуска, сложность и числовое время — без фото и данных пользователя.</p>
+        <!-- [OPS-07 #104] Public UGC privacy policy and /forget deletion notice -->
+        <p><strong>Пользовательские наборы.</strong> Готовые наборы хранятся на сервере; до вызова доступ есть только у автора, а после создания ссылки сыграть по ней может любой. Отозвать согласие и удалить все свои наборы и черновик можно командой <code>/forget</code> в чате бота. Подробнее: <a href="https://ttnl.htfconnect.ru/privacy" target="_blank" rel="noopener noreferrer">Политика обработки данных</a>.</p>
         <p><strong>Лицензии и SDK.</strong> Используется локально размещённый <code>@mediapipe/tasks-vision@1.3.0</code> (<a href="../vendor/mediapipe-1.3.0/LICENSE" target="_blank" rel="noopener">LICENSE Apache 2.0</a> · <a href="../vendor/mediapipe-1.3.0/NOTICE" target="_blank" rel="noopener">NOTICE</a>). В соответствии со стандартной политикой SDK Google MediaPipe возможна стандартная техническая телеметрия SDK: <a href="https://developers.google.com/edge/mediapipe/solutions/privacy" target="_blank" rel="noopener">Уведомление Google</a>.</p>
       </div>
     </section>
@@ -246,6 +278,9 @@
             <svg class="icon" aria-hidden="true"><use href="#ic-share"/></svg>
             <span>Бросить вызов другу</span>
           </button>
+          <!-- [UI-04 #97] UGC result actions: blind forward challenge & create own pack -->
+          <button id="btn-ugc-forward" type="button" class="btn-secondary" hidden>Бросить вызов дальше</button>
+          <button id="btn-ugc-create" type="button" class="btn-ghost" hidden>Собрать свой набор</button>
           <button type="button" id="btn-save-bot" class="btn-secondary" hidden>Сохранить карточку в чат с ботом</button>
           <p id="share-feedback" class="muted-note share-feedback" hidden role="status"></p>
           <button type="button" id="btn-retry-round" class="btn-primary" hidden>Начать заново</button>
@@ -256,6 +291,8 @@
           <div class="result-footer-links">
             <button type="button" id="btn-result-packs" class="btn-quiet">В набор</button>
             <button type="button" id="btn-flag-judge" class="btn-quiet">Судья ошибся</button>
+            <!-- [UI-02 #95] Recipient report button on foreign UGC result -->
+            <button type="button" class="btn-quiet ugc-report" hidden>Пожаловаться</button>
           </div>
         </div>
 

@@ -292,11 +292,19 @@ export function createRound(cfg, { durationMs = EPISODE_DURATION_MS } = {}) {
   }
 
   function getState() {
+    // [PLAY-06 #92] Unrounded active time at win/smile decision; null for demo/abort/in-progress.
+    const scoreMs =
+      reason === "win"
+        ? durationMs
+        : reason === "smile" && clock.scoreMs !== null
+          ? Math.floor(clock.scoreMs)
+          : null;
     return {
       phase,
       activeMs,
       durationMs,
       scoreTenths,
+      scoreMs,
       pauses,
       reason,
       mediaWaiting,
