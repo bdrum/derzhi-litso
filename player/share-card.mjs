@@ -81,7 +81,7 @@ export function renderShareCard({
   modeText = "Смешок",
   episodeTitle = "Держи лицо",
   isWin = false,
-  botHandle = "@try_to_not_laugh_bot",
+  botHandle = "@try_not_to_laugh_bot",
   doc = globalThis.document,
 }) {
   if (!doc?.createElement) {

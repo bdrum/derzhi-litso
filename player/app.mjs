@@ -1695,7 +1695,7 @@ export async function mount({
   async function ownerAction(label, x) {
     const tg = window.Telegram?.WebApp;
     if (label === "Создать" || label === "Открыть бота") {
-      const link = "https://t.me/try_to_not_laugh_bot" + (label === "Создать" ? "?start=newpack" : "");
+      const link = "https://t.me/try_not_to_laugh_bot" + (label === "Создать" ? "?start=newpack" : "");
       if (typeof tg?.openTelegramLink === "function") return tg.openTelegramLink(link);
       return window.location.assign(link);
     }
@@ -1874,7 +1874,16 @@ export async function mount({
     return ok && session === activeSession && ref === currentRef;
   }
 
-  async function runPhotoShare(shareMode, { fallbackLink = null, fallbackText = null } = {}) {
+  function wantsSharePhoto() {
+    const toggle = el("share-photo-toggle");
+    const chk = el("chk-share-photo");
+    return Boolean(!toggle || toggle.hidden || chk?.checked);
+  }
+
+  async function runPhotoShare(
+    shareMode,
+    { fallbackLink = null, fallbackText = null, includeSnapshot = true } = {},
+  ) {
     if (!activeSession || !currentRef) return;
     const ugc = isUgcId(currentRef.id);
     const refAtStart = currentRef;
@@ -1916,7 +1925,7 @@ export async function mount({
       }
 
       const imageDataUrl = renderShareCard({
-        snapshotCanvas: activeSession.controller.snapshot?.current ?? null,
+        snapshotCanvas: includeSnapshot ? (activeSession.controller.snapshot?.current ?? null) : null,
         scoreText: formatTenths(score),
         modeText: modeLabel(selectedMode),
         episodeTitle,
@@ -1935,7 +1944,7 @@ export async function mount({
       if (!res.ok) {
         if (res.error === "bot_write_required") {
           feedback.textContent =
-            "Открой чат @try_to_not_laugh_bot и нажми Start, чтобы бот мог отправлять карточки с фото.";
+            "Открой чат @try_not_to_laugh_bot и нажми Start, чтобы бот мог отправлять карточки с фото.";
           return;
         }
         if (fallbackLink && allowResultFallback(ugc, res)) {
@@ -1947,7 +1956,7 @@ export async function mount({
       }
 
       if (shareMode === "bot") {
-        feedback.textContent = "Карточка отправлена в чат с ботом @try_to_not_laugh_bot!";
+        feedback.textContent = "Карточка отправлена в чат с ботом @try_not_to_laugh_bot!";
         feedback.dataset.shareStatus = "bot_photo";
         return;
       }
@@ -1991,14 +2000,9 @@ export async function mount({
     const link = challengeURL(cfg.miniAppUrl, token, window.location.href);
     const shareText = `Я продержался ${formatTenths(score)} в «Держи лицо» (${modeLabel(selectedMode)})! Попробуй не улыбнуться:`;
 
-    const chkPhoto = el("chk-share-photo");
-    const wantPhoto = Boolean(
-      cfg.shareApiUrl &&
-      window.Telegram?.WebApp?.initData &&
-      (!el("share-photo-toggle") || el("share-photo-toggle").hidden || chkPhoto?.checked),
-    );
+    const wantPhoto = Boolean(cfg.shareApiUrl && window.Telegram?.WebApp?.initData && wantsSharePhoto());
     if (wantPhoto) {
-      await runPhotoShare("challenge", { fallbackLink: link, fallbackText: shareText });
+      await runPhotoShare("challenge", { fallbackLink: link, fallbackText: shareText, includeSnapshot: true });
       return;
     }
     if (ugc) {
@@ -2023,7 +2027,7 @@ export async function mount({
       feedback.hidden = false;
       return;
     }
-    await runPhotoShare("bot");
+    await runPhotoShare("bot", { includeSnapshot: wantsSharePhoto() });
   });
 
   el("btn-ugc-forward")?.addEventListener("click", async () => {
